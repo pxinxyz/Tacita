@@ -2,7 +2,8 @@ mod compositor;
 mod offscreen;
 pub use compositor::{BackdropCapture, PostProcessor, RenderTexture};
 pub use tacita::rendering::{
-    AlphaMode, ColorMode, DrawOptimization, RenderStats, TextureEncoding, UploadStrategy,
+    AlphaMode, ColorMode, DrawOptimization, RenderStats, TextureEncoding, TextureSampling,
+    UploadStrategy,
 };
 mod pipeline;
 mod shader;
@@ -508,6 +509,16 @@ impl D3d12Backend {
     }
     pub fn alpha_mode(&self) -> AlphaMode {
         self.pipeline.alpha_mode()
+    }
+    pub fn set_texture_sampling(
+        &mut self,
+        id: TextureId,
+        mode: TextureSampling,
+    ) -> Result<(), BackendError> {
+        self.pipeline.set_texture_sampling(id, mode)
+    }
+    pub fn texture_sampling(&self, id: TextureId) -> TextureSampling {
+        self.pipeline.texture_sampling(id)
     }
     pub fn set_texture_alpha_mode(
         &mut self,

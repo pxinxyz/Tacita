@@ -81,7 +81,22 @@ fn paint(pos: vec2<f32>) -> vec4<f32> {
     }
     return gui_linear_color(effects.stops[max(count,1u)-1u].color);
 }
+fn mask_linear(tex: texture_2d<f32>,uv: vec2<f32>) -> f32 {
+    let size=vec2<i32>(textureDimensions(tex));
+    let p=saturate(uv)*vec2<f32>(size)-0.5;
+    let b=vec2<i32>(floor(p)); let f=fract(p);
+    let lo=clamp(b,vec2<i32>(0),size-1);
+    let hi=clamp(b+1,vec2<i32>(0),size-1);
+    return mix(mix(textureLoad(tex,lo,0).a,textureLoad(tex,vec2<i32>(hi.x,lo.y),0).a,f.x),
+               mix(textureLoad(tex,vec2<i32>(lo.x,hi.y),0).a,textureLoad(tex,hi,0).a,f.x),f.y);
+}
 fn sample_mask(index: u32, uv: vec2<f32>) -> f32 {
+    if ((u32(effects.mask_count.y)&(16u << index))!=0u) {
+        if (index == 0u) {return mask_linear(mask0,uv);}
+        if (index == 1u) {return mask_linear(mask1,uv);}
+        if (index == 2u) {return mask_linear(mask2,uv);}
+        if (index == 3u) {return mask_linear(mask3,uv);}
+    }
     if (index == 0u) { return textureSampleLevel(mask0,atlas_smp,uv,0).a; }
     if (index == 1u) { return textureSampleLevel(mask1,atlas_smp,uv,0).a; }
     if (index == 2u) { return textureSampleLevel(mask2,atlas_smp,uv,0).a; }

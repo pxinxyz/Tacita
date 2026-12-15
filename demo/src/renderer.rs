@@ -32,6 +32,7 @@ pub struct Renderer {
     plan: CommandPlan,
     sample_count: u32,
     alpha_mode: AlphaMode,
+    filters: tacita::rendering::TextureFilters,
     texture_alpha: Vec<(TextureId, AlphaMode)>,
     raster: Option<RasterBundle>,
     pipeline_layout: wgpu::PipelineLayout,
@@ -305,6 +306,7 @@ impl Renderer {
             plan: CommandPlan::default(),
             sample_count: 1,
             alpha_mode: AlphaMode::Straight,
+            filters: Default::default(),
             texture_alpha: Vec::new(),
             raster: None,
             pipeline_layout,
@@ -543,9 +545,14 @@ impl Renderer {
             self.targets[index].stencil = Some((texture, view));
         }
         self.prepare_plan(draw, scale)?;
-        let alpha = self.needs_alpha(draw);
+        let banks = tacita::rendering::EffectBanks::new(
+            self.needs_alpha(draw),
+            draw.commands
+                .iter()
+                .any(|cmd| self.filters.flags(self.source_texture(cmd.texture)) != 0),
+        );
         self.effects
-            .prepare_alpha(&self.device, &self.queue, draw, alpha);
+            .prepare_alpha(&self.device, &self.queue, draw, banks, &self.filters);
         let triangles = !self.optimization.enabled()
             || self
                 .plan
@@ -852,6 +859,8 @@ impl Renderer {
             &self.sampler,
         );
         self.host_textures.retain(|(k, _)| *k != id.0);
+        self.filters
+            .set(id, tacita::rendering::TextureSampling::Nearest);
         self.texture_alpha.retain(|(key, _)| *key != id);
         self.effects.add_texture(id, &texture);
         self.host_textures.push((id.0, bind_group));
@@ -926,9 +935,14 @@ impl Renderer {
             eprintln!("[demo] {error}");
             return;
         }
-        let alpha = self.needs_alpha(draw);
+        let banks = tacita::rendering::EffectBanks::new(
+            self.needs_alpha(draw),
+            draw.commands
+                .iter()
+                .any(|cmd| self.filters.flags(self.source_texture(cmd.texture)) != 0),
+        );
         self.effects
-            .prepare_alpha(&self.device, &self.queue, draw, alpha);
+            .prepare_alpha(&self.device, &self.queue, draw, banks, &self.filters);
         self.ensure_msaa();
         let stencil_active = draw.effects.iter().any(|e| e.stencil != [0; 2]);
         if stencil_active

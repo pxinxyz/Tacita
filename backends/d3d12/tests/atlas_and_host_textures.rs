@@ -441,3 +441,38 @@ fn reserved_ids_and_bad_sizes_are_rejected() {
         "got {err:?}"
     );
 }
+
+#[test]
+fn independent_host_sampling_survives_shared_effects() {
+    use tacita::rendering::TextureSampling;
+    let (mut backend, queue, target) = setup();
+    let mut ctx = GuiContext::new(DEJAVU_SANS).unwrap();
+    let pixels = [0, 0, 0, 255, 255, 255, 255, 255];
+    for id in [TextureId(2), TextureId(3)] {
+        backend.add_host_texture(id, &pixels, 2, 1).unwrap();
+    }
+    backend
+        .set_texture_sampling(TextureId(3), TextureSampling::Bilinear)
+        .unwrap();
+    let frame = render_frame(&mut ctx, &mut backend, &queue, &target, |ui| {
+        for (id, x) in [(TextureId(2), 80.0), (TextureId(3), 100.0)] {
+            ui.draw_image(
+                id,
+                [x, 130.0],
+                [x + 16.0, 146.0],
+                [0.0, 0.0],
+                [1.0, 1.0],
+                [255; 4],
+            );
+        }
+    });
+    assert_eq!(px(&frame, 87, 138)[0], 0);
+    assert!((105..=118).contains(&px(&frame, 107, 138)[0]));
+    backend
+        .add_host_texture(TextureId(3), &pixels, 2, 1)
+        .unwrap();
+    assert_eq!(
+        backend.texture_sampling(TextureId(3)),
+        TextureSampling::Nearest
+    );
+}

@@ -241,6 +241,17 @@ impl Renderer {
             (0, 0)
         }
     }
+    pub fn set_texture_sampling(
+        &mut self,
+        id: TextureId,
+        mode: tacita::rendering::TextureSampling,
+    ) -> Result<(), String> {
+        if id.0 < 2 || self.bind_group_for(id).is_none() {
+            return Err("sampling needs a registered host texture".into());
+        }
+        self.filters.set(id, mode);
+        Ok(())
+    }
     pub fn set_texture_alpha_mode(&mut self, id: TextureId, mode: AlphaMode) -> Result<(), String> {
         if id.0 < 2 || self.bind_group_for(id).is_none() {
             return Err("alpha mode needs a registered host texture".into());
@@ -251,12 +262,14 @@ impl Renderer {
         }
         Ok(())
     }
-    fn texture_alpha_mode(&self, id: TextureId) -> AlphaMode {
-        let id = self
-            .preview_aliases
+    pub(super) fn source_texture(&self, id: TextureId) -> TextureId {
+        self.preview_aliases
             .iter()
             .find(|(alias, _)| *alias == id)
-            .map_or(id, |(_, source)| *source);
+            .map_or(id, |(_, source)| *source)
+    }
+    fn texture_alpha_mode(&self, id: TextureId) -> AlphaMode {
+        let id = self.source_texture(id);
         self.texture_alpha
             .iter()
             .find(|(key, _)| *key == id)
@@ -267,11 +280,12 @@ impl Renderer {
         texture: TextureId,
         effect: tacita::effects::DrawEffects,
     ) -> u32 {
-        tacita::rendering::alpha_flags(
-            self.texture_alpha_mode(texture),
-            self.alpha_mode,
-            self.texture_alpha_mode(effect.mask_texture(3).unwrap_or(TextureId::WHITE)),
-        )
+        self.filters.flags(self.source_texture(texture))
+            | tacita::rendering::alpha_flags(
+                self.texture_alpha_mode(texture),
+                self.alpha_mode,
+                self.texture_alpha_mode(effect.mask_texture(3).unwrap_or(TextureId::WHITE)),
+            )
     }
     pub(super) fn needs_alpha(&self, draw: &DrawData) -> bool {
         self.alpha_mode != AlphaMode::Straight

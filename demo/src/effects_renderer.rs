@@ -8,6 +8,7 @@ pub struct EffectsRenderer {
     buffer: wgpu::Buffer,
     capacity: u64,
     stride: u64,
+    banks: tacita::rendering::EffectBanks,
     bank_size: u32,
     atlas: wgpu::TextureView,
     textures: Vec<(u64, wgpu::TextureView)>,
@@ -54,6 +55,7 @@ impl EffectsRenderer {
             buffer: Self::buffer(device, capacity),
             capacity,
             stride,
+            banks: tacita::rendering::EffectBanks::new(false, false),
             bank_size: 1,
             atlas: atlas.create_view(&Default::default()),
             textures: Vec::new(),
@@ -95,11 +97,12 @@ impl EffectsRenderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         draw: &DrawData,
-        alpha: bool,
+        banks: tacita::rendering::EffectBanks,
+        filters: &tacita::rendering::TextureFilters,
     ) {
         self.bank_size = draw.effects.len() as u32 + 1;
-        let banks = if alpha { 8 } else { 1 };
-        let required = (draw.effects.len() as u64 + 1) * self.stride * banks;
+        self.banks = banks;
+        let required = (draw.effects.len() as u64 + 1) * self.stride * self.banks.count();
         if required > self.capacity {
             self.capacity = required.next_power_of_two();
             self.buffer = Self::buffer(device, self.capacity);
@@ -107,7 +110,9 @@ impl EffectsRenderer {
         }
         self.prepared.clear();
         self.upload.resize(required as usize, 0);
-        for (i, (flags, effect)) in (0..banks)
+        for (i, (flags, effect)) in self
+            .banks
+            .flags()
             .flat_map(|flags| {
                 core::iter::once(DrawEffects::default())
                     .chain(draw.effects.iter().copied())
@@ -116,8 +121,9 @@ impl EffectsRenderer {
             .enumerate()
         {
             let start = i * self.stride as usize;
-            self.upload[start..start + EFFECT_UNIFORM_SIZE]
-                .copy_from_slice(&effect.uniform_bytes_with_alpha(flags as u32));
+            self.upload[start..start + EFFECT_UNIFORM_SIZE].copy_from_slice(
+                &effect.uniform_bytes_with_alpha(flags | filters.mask_flags(&effect)),
+            );
             let keys = core::array::from_fn(|j| effect.mask_texture(j).map_or(0, |id| id.0));
             let group = if let Some(index) = self.groups.iter().position(|(key, _)| *key == keys) {
                 index
@@ -166,7 +172,7 @@ impl EffectsRenderer {
         queue.write_buffer(&self.buffer, 0, &self.upload);
     }
     pub fn binding_alpha(&self, index: u32, flags: u32) -> Option<(&wgpu::BindGroup, u32)> {
-        let index = index.checked_add(flags.checked_mul(self.bank_size)?)?;
+        let index = index.checked_add(self.banks.index(flags).checked_mul(self.bank_size)?)?;
         let group = *self.prepared.get(index as usize)?;
         let offset = u32::try_from(index as u64 * self.stride).ok()?;
         self.groups.get(group).map(|(_, binding)| (binding, offset))

@@ -29,7 +29,7 @@ fn secondary_linear(uv:vec2<f32>)->vec4<f32> {
 fn filtered(uv:vec2<f32>)->vec4<f32> {
     let kind=u32(effects.filter_control.x);
     if (kind==0u) {
-        if (has_surface(64u) || has_surface(4096u) || has_surface(8192u)) {return image_linear(uv);}
+        if ((u32(effects.mask_count.y)&8u)!=0u || has_surface(64u) || has_surface(4096u) || has_surface(8192u)) {return image_linear(uv);}
         return gui_input_color(textureSampleLevel(atlas_tex,atlas_smp,uv,0.0),1u);
     }
     let texel=select(1.0/vec2<f32>(textureDimensions(atlas_tex)),effects.filter_values.yz,all(effects.filter_values.yz>vec2<f32>(0)));

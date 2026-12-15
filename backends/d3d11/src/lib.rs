@@ -4,7 +4,8 @@ mod rendering_options;
 mod timing;
 pub use compositor::{BackdropCapture, PostProcessor, RenderTexture};
 pub use tacita::rendering::{
-    AlphaMode, ColorMode, DrawOptimization, RenderStats, TextureEncoding, UploadStrategy,
+    AlphaMode, ColorMode, DrawOptimization, RenderStats, TextureEncoding, TextureSampling,
+    UploadStrategy,
 };
 mod shader;
 mod texture;
@@ -154,6 +155,7 @@ pub struct D3d11Backend {
     optimization: DrawOptimization,
     plan: tacita::rendering::CommandPlan,
     alpha_mode: AlphaMode,
+    filters: tacita::rendering::TextureFilters,
     texture_alpha: Vec<(TextureId, AlphaMode)>,
     color_mode: ColorMode,
     scale_factor: f32,
@@ -176,6 +178,7 @@ impl D3d11Backend {
             optimization: DrawOptimization::default(),
             plan: Default::default(),
             alpha_mode: AlphaMode::Straight,
+            filters: Default::default(),
             texture_alpha: Vec::new(),
             scale_factor: 1.,
             timer: timing::GpuTimer::new(device)?,
@@ -226,6 +229,8 @@ impl D3d11Backend {
     ) -> Result<(), BackendError> {
         self.textures
             .add_host_texture(&self.device, id, rgba, width, height)?;
+        self.filters
+            .set(id, tacita::rendering::TextureSampling::Nearest);
         self.texture_alpha.retain(|(key, _)| *key != id);
         Ok(())
     }
@@ -236,6 +241,8 @@ impl D3d11Backend {
         texture: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
     ) -> Result<(), BackendError> {
         self.textures.add_gpu_texture(&self.device, id, texture)?;
+        self.filters
+            .set(id, tacita::rendering::TextureSampling::Nearest);
         self.texture_alpha.retain(|(key, _)| *key != id);
         Ok(())
     }
@@ -287,6 +294,8 @@ impl D3d11Backend {
     ) -> Result<(), BackendError> {
         self.textures
             .add_host_texture_encoded(&self.device, id, rgba, width, height, encoding)?;
+        self.filters
+            .set(id, tacita::rendering::TextureSampling::Nearest);
         self.texture_alpha.retain(|(key, _)| *key != id);
         Ok(())
     }
@@ -428,11 +437,15 @@ impl D3d11Backend {
                     }
                     bound_mode = Some(mode);
                 }
-                let flags = tacita::rendering::alpha_flags(
-                    self.texture_alpha_mode(cmd.texture),
-                    self.alpha_mode,
-                    self.texture_alpha_mode(effects.mask_texture(3).unwrap_or(TextureId::WHITE)),
-                );
+                let flags = self.filters.flags(cmd.texture)
+                    | self.filters.mask_flags(&effects)
+                    | tacita::rendering::alpha_flags(
+                        self.texture_alpha_mode(cmd.texture),
+                        self.alpha_mode,
+                        self.texture_alpha_mode(
+                            effects.mask_texture(3).unwrap_or(TextureId::WHITE),
+                        ),
+                    );
                 if bound_effects != Some((cmd.effects, flags)) {
                     let mut masks = core::array::from_fn::<_, 4, _>(|_| None);
                     for (i, slot) in masks.iter_mut().enumerate() {

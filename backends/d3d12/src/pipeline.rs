@@ -203,6 +203,7 @@ pub(crate) struct Pipeline {
     optimization: DrawOptimization,
     plan: CommandPlan,
     alpha_mode: AlphaMode,
+    filters: tacita::rendering::TextureFilters,
     texture_alpha: Vec<(TextureId, AlphaMode)>,
     shaders: tacita_shaders::ShaderSet,
     rasters: Vec<RasterSet>,
@@ -265,6 +266,7 @@ impl Pipeline {
             optimization: DrawOptimization::default(),
             plan: CommandPlan::default(),
             alpha_mode: AlphaMode::Straight,
+            filters: Default::default(),
             texture_alpha: Vec::new(),
             shaders,
             rasters,
@@ -366,6 +368,8 @@ impl Pipeline {
         };
         self.textures
             .add_host_texture_encoded(&mut ctx, id, rgba, width, height, encoding)?;
+        self.filters
+            .set(id, tacita::rendering::TextureSampling::Nearest);
         self.texture_alpha.retain(|(key, _)| *key != id);
         Ok(())
     }
@@ -382,6 +386,8 @@ impl Pipeline {
         let Some((resource, slot)) = self.textures.remove(id) else {
             return Ok(false);
         };
+        self.filters
+            .set(id, tacita::rendering::TextureSampling::Nearest);
         self.texture_alpha.retain(|(key, _)| *key != id);
         self.retired.push_back(Retired {
             fence: sync.last_signaled_value(),
@@ -410,6 +416,8 @@ impl Pipeline {
             retired: &mut self.retired,
         };
         self.textures.add_gpu_texture(&mut ctx, id, resource)?;
+        self.filters
+            .set(id, tacita::rendering::TextureSampling::Nearest);
         self.texture_alpha.retain(|(key, _)| *key != id);
         Ok(())
     }
@@ -549,7 +557,7 @@ impl Pipeline {
                 .draws()
                 .iter()
                 .any(|d| matches!(d.geometry, GeometryRange::Triangles { .. }));
-        let alpha_banks = if self.alpha_mode != AlphaMode::Straight
+        let alpha = self.alpha_mode != AlphaMode::Straight
             || draw_data.commands.iter().any(|cmd| {
                 rendering_options::texture_alpha(&self.texture_alpha, cmd.texture)
                     != AlphaMode::Straight
@@ -559,11 +567,14 @@ impl Pipeline {
                     &self.texture_alpha,
                     e.mask_texture(3).unwrap_or(TextureId::WHITE),
                 ) != AlphaMode::Straight
-            }) {
-            8
-        } else {
-            1
-        };
+            });
+        let banks = tacita::rendering::EffectBanks::new(
+            alpha,
+            draw_data
+                .commands
+                .iter()
+                .any(|cmd| self.filters.flags(cmd.texture) != 0),
+        );
         let slot_index = self.current_slot;
         if let Some(value) = self.slots[slot_index].last_signaled {
             self.wait_tracked(sync, value)?;
@@ -606,7 +617,7 @@ impl Pipeline {
         let effects_offset = align_up(quad_offset + quad_bytes.len() as u64, RING_ALIGNMENT);
         let effect_stride = tacita::effects::EFFECT_UNIFORM_SIZE as u64;
         let required =
-            effects_offset + (draw_data.effects.len() as u64 + 1) * effect_stride * alpha_banks;
+            effects_offset + (draw_data.effects.len() as u64 + 1) * effect_stride * banks.count();
         let desired = required.max(self.minimum_ring).next_power_of_two();
         if desired > 128 * 1024 * 1024 {
             return Err(BackendError::InvalidTextureData(
@@ -684,14 +695,16 @@ impl Pipeline {
                 base.add(quad_offset as usize),
                 quad_bytes.len(),
             );
-            for flags in 0..alpha_banks {
+            for (bank, flags) in banks.flags().enumerate() {
                 for (i, effect) in core::iter::once(tacita::effects::DrawEffects::default())
                     .chain(draw_data.effects.iter().copied())
                     .enumerate()
                 {
-                    let bytes = effect.uniform_bytes_with_alpha(flags as u32);
+                    let bytes =
+                        effect.uniform_bytes_with_alpha(flags | self.filters.mask_flags(&effect));
                     let offset = effects_offset
-                        + (flags * (draw_data.effects.len() as u64 + 1) + i as u64) * effect_stride;
+                        + (bank as u64 * (draw_data.effects.len() as u64 + 1) + i as u64)
+                            * effect_stride;
                     std::ptr::copy_nonoverlapping(
                         bytes.as_ptr(),
                         base.add(offset as usize),
@@ -838,13 +851,19 @@ impl Pipeline {
                     2,
                     slot.ring.gpu_base
                         + effects_offset
-                        + (tacita::rendering::alpha_flags(
-                            rendering_options::texture_alpha(&self.texture_alpha, cmd.texture),
-                            self.alpha_mode,
-                            rendering_options::texture_alpha(
-                                &self.texture_alpha,
-                                effect.mask_texture(3).unwrap_or(TextureId::WHITE),
-                            ),
+                        + (banks.index(
+                            self.filters.flags(cmd.texture)
+                                | tacita::rendering::alpha_flags(
+                                    rendering_options::texture_alpha(
+                                        &self.texture_alpha,
+                                        cmd.texture,
+                                    ),
+                                    self.alpha_mode,
+                                    rendering_options::texture_alpha(
+                                        &self.texture_alpha,
+                                        effect.mask_texture(3).unwrap_or(TextureId::WHITE),
+                                    ),
+                                ),
                         ) as u64
                             * (draw_data.effects.len() as u64 + 1)
                             + cmd.effects as u64)

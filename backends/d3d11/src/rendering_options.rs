@@ -15,6 +15,22 @@ impl D3d11Backend {
     pub fn alpha_mode(&self) -> AlphaMode {
         self.alpha_mode
     }
+    pub fn set_texture_sampling(
+        &mut self,
+        id: TextureId,
+        mode: tacita::rendering::TextureSampling,
+    ) -> Result<(), BackendError> {
+        if id.0 < 2 || self.textures.resource_for(id).is_none() {
+            return Err(BackendError::InvalidTextureData(
+                "sampling needs a registered host texture".into(),
+            ));
+        }
+        self.filters.set(id, mode);
+        Ok(())
+    }
+    pub fn texture_sampling(&self, id: TextureId) -> tacita::rendering::TextureSampling {
+        self.filters.get(id)
+    }
     pub fn set_texture_alpha_mode(
         &mut self,
         id: TextureId,

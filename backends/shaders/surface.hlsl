@@ -23,7 +23,7 @@ float4 secondaryLinear(float2 uv) {
 float4 filtered(float2 uv) {
     uint kind=(uint)filterControl.x;
     if (kind==0) {
-        if (hasSurface(64) || hasSurface(4096) || hasSurface(8192)) return imageLinear(uv);
+        if (((uint)maskCount.y & 8)!=0 || hasSurface(64) || hasSurface(4096) || hasSurface(8192)) return imageLinear(uv);
         return guiInputColor(texture0.SampleLevel(sampler0,uv,0),1);
     }
     uint w,h;texture0.GetDimensions(w,h);float2 texel=all(filterValues.yz>0) ? filterValues.yz : 1.0/float2(w,h);

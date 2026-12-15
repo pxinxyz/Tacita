@@ -56,6 +56,13 @@ impl State {
                 .collect();
             renderer.add_host_texture(STRAIGHT, &straight, 64, 64);
             renderer.add_host_texture(ASSOCIATED, &associated, 64, 64);
+            for id in [STRAIGHT, ASSOCIATED] {
+                if let Err(e) =
+                    renderer.set_texture_sampling(id, tacita::rendering::TextureSampling::Bilinear)
+                {
+                    self.message = e;
+                }
+            }
             if let Err(e) = renderer.set_texture_alpha_mode(ASSOCIATED, AlphaMode::Premultiplied) {
                 self.message = e;
             }
