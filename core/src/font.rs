@@ -271,12 +271,6 @@ impl Font {
             face.color_glyphs.clear();
         }
         for (face, original) in self.faces.iter().enumerate() {
-            let metrics = original
-                .inner
-                .horizontal_line_metrics(original.px_size * scale)
-                .ok_or(FontError::MissingHorizontalMetrics)?;
-            rebuilt.faces[face].ascent = metrics.ascent / scale;
-            rebuilt.faces[face].line_height = metrics.new_line_size / scale;
             for (&ch, glyph) in &original.glyphs {
                 let Some(source) = glyph.source else {
                     continue;
@@ -395,7 +389,7 @@ impl Font {
         let inner = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default())
             .map_err(FontError::InvalidFont)?;
         let line_metrics = inner
-            .horizontal_line_metrics(px_size * self.raster_scale)
+            .horizontal_line_metrics(px_size)
             .ok_or(FontError::MissingHorizontalMetrics)?;
 
         let index = self.faces.len();
@@ -413,8 +407,8 @@ impl Font {
             fallback: Vec::new(),
             icon_sources: Vec::new(),
             px_size,
-            ascent: line_metrics.ascent / self.raster_scale,
-            line_height: line_metrics.new_line_size / self.raster_scale,
+            ascent: line_metrics.ascent,
+            line_height: line_metrics.new_line_size,
             glyphs: BTreeMap::new(),
             phases: BTreeMap::new(),
         });
@@ -522,46 +516,72 @@ impl Font {
         self.ensure_glyph(face, ch);
         let g = self.faces[face].glyphs[&ch];
         let next_pen = [pen[0] + g.advance, pen[1]];
-        let [x, y, w, h] = g.rect;
+        let f = &self.faces[face];
+        let phase = if self.text_raster_mode == TextRasterMode::Subpixel {
+            f.phases.get(&ch).copied().flatten()
+        } else {
+            None
+        };
+        (
+            next_pen,
+            self.place_quad(g, phase, [pen[0], pen[1] + f.ascent]),
+        )
+    }
+
+    fn bitmap_anchor(&self, anchor: [f32; 2]) -> [f32; 2] {
+        if self.raster_scale == 1. {
+            return anchor;
+        }
+        anchor.map(|v| {
+            let physical = v * self.raster_scale;
+            let remainder = physical % 1.;
+            let base = physical - remainder;
+            (base
+                + if remainder >= 0.5 {
+                    1.
+                } else if remainder < -0.5 {
+                    -1.
+                } else {
+                    0.
+                })
+                / self.raster_scale
+        })
+    }
+
+    fn place_quad(
+        &self,
+        g: GlyphInfo,
+        phase: Option<subpixel::PhaseGlyph>,
+        anchor: [f32; 2],
+    ) -> Option<GlyphQuad> {
+        let scale = self.raster_scale;
+        let (min, rect) = if let Some(p) = phase {
+            let (px, x) = subpixel::quantize(anchor[0] * scale);
+            let (py, y) = subpixel::quantize(anchor[1] * scale);
+            (
+                [
+                    (px + p.origin[0] as f32) / scale,
+                    (py + p.origin[1] as f32) / scale,
+                ],
+                p.rect(x, y),
+            )
+        } else {
+            let origin = self.bitmap_anchor(anchor);
+            (
+                [
+                    origin[0] + g.xmin as f32 / scale,
+                    origin[1] - (g.ymin as f32 + g.rect[3] as f32) / scale,
+                ],
+                g.rect,
+            )
+        };
+        let [x, y, w, h] = rect;
         if w == 0 || h == 0 {
-            return (next_pen, None);
+            return None;
         }
-        let baseline = pen[1] + self.faces[face].ascent;
-        if self.text_raster_mode == TextRasterMode::Subpixel {
-            if let Some(Some(phase)) = self.faces[face].phases.get(&ch) {
-                let (px, phase_x) = subpixel::quantize(pen[0] * self.raster_scale);
-                let (py, phase_y) = subpixel::quantize(baseline * self.raster_scale);
-                let [x, y, w, h] = phase.rect(phase_x, phase_y);
-                let min = [
-                    (px + phase.origin[0] as f32) / self.raster_scale,
-                    (py + phase.origin[1] as f32) / self.raster_scale,
-                ];
-                return (
-                    next_pen,
-                    Some(GlyphQuad {
-                        min,
-                        max: [
-                            min[0] + w as f32 / self.raster_scale,
-                            min[1] + h as f32 / self.raster_scale,
-                        ],
-                        uv_min: [
-                            x as f32 / self.atlas_w as f32,
-                            y as f32 / self.atlas_h as f32,
-                        ],
-                        uv_max: [
-                            (x + w) as f32 / self.atlas_w as f32,
-                            (y + h) as f32 / self.atlas_h as f32,
-                        ],
-                    }),
-                );
-            }
-        }
-        let x0 = pen[0] + g.xmin as f32 / self.raster_scale;
-        let y1 = baseline - g.ymin as f32 / self.raster_scale;
-        let y0 = y1 - h as f32 / self.raster_scale;
-        let quad = GlyphQuad {
-            min: [x0, y0],
-            max: [x0 + w as f32 / self.raster_scale, y1],
+        Some(GlyphQuad {
+            min,
+            max: [min[0] + w as f32 / scale, min[1] + h as f32 / scale],
             uv_min: [
                 x as f32 / self.atlas_w as f32,
                 y as f32 / self.atlas_h as f32,
@@ -570,8 +590,7 @@ impl Font {
                 (x + w) as f32 / self.atlas_w as f32,
                 (y + h) as f32 / self.atlas_h as f32,
             ],
-        };
-        (next_pen, Some(quad))
+        })
     }
 
     pub(crate) fn shape_mask(&mut self, key: ShapeKey) -> Option<ShapeMask> {
@@ -734,26 +753,25 @@ impl Font {
     }
 
     fn insert_glyph(&mut self, face: usize, ch: char) -> bool {
-        let f = &self.faces[face];
-        let (metrics, bitmap) = f.inner.rasterize(ch, f.px_size * self.raster_scale);
-        self.place_glyph(face, ch, metrics, bitmap, 0)
+        self.bake_glyph(face, 0, ch)
     }
 
     fn bake_glyph(&mut self, face: usize, source: usize, ch: char) -> bool {
         let f = &self.faces[face];
-        let (metrics, bitmap) =
-            f.icon_sources[source - 1].rasterize(ch, f.px_size * self.raster_scale);
-        self.place_glyph(face, ch, metrics, bitmap, source)
-    }
-
-    fn place_glyph(
-        &mut self,
-        face: usize,
-        ch: char,
-        metrics: fontdue::Metrics,
-        bitmap: Vec<u8>,
-        source: usize,
-    ) -> bool {
+        let font = if source == 0 {
+            &f.inner
+        } else {
+            &f.icon_sources[source - 1]
+        };
+        let index = font.lookup_glyph_index(ch);
+        let metrics = font.metrics_indexed(index, f.px_size * self.raster_scale);
+        if metrics.width > self.max_atlas_size as usize
+            || metrics.height > self.max_atlas_size as usize
+        {
+            return false;
+        }
+        let advance = font.metrics_indexed(index, f.px_size).advance_width;
+        let bitmap = subpixel::native_bitmap(font, index, f.px_size, self.raster_scale, metrics);
         let (w, h) = (metrics.width as u32, metrics.height as u32);
         let Some((x, y)) = self.place_bitmap(w, h, &bitmap) else {
             return false;
@@ -761,7 +779,7 @@ impl Font {
         self.faces[face].glyphs.insert(
             ch,
             GlyphInfo {
-                advance: metrics.advance_width / self.raster_scale,
+                advance,
                 xmin: metrics.xmin,
                 ymin: metrics.ymin,
                 rect: [x, y, w, h],
@@ -812,11 +830,7 @@ impl Font {
             return;
         }
         let f = &self.faces[face];
-        let advance = f
-            .inner
-            .metrics(ch, f.px_size * self.raster_scale)
-            .advance_width
-            / self.raster_scale;
+        let advance = f.inner.metrics(ch, f.px_size).advance_width;
         let (rect, xmin, ymin) = f
             .glyphs
             .get(&FALLBACK_CHAR)

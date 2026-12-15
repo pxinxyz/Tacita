@@ -644,10 +644,17 @@ impl Font {
             let f = &self.faces[i];
             let px = f.px_size * self.raster_scale;
             let metrics = f.inner.metrics_indexed(index, px);
+            let advance = f.inner.metrics_indexed(index, f.px_size).advance_width;
             let bitmap = if metrics.width <= self.max_atlas_size as usize
                 && metrics.height <= self.max_atlas_size as usize
             {
-                Some(f.inner.rasterize_indexed(index, px).1)
+                Some(subpixel::native_bitmap(
+                    &f.inner,
+                    index,
+                    f.px_size,
+                    self.raster_scale,
+                    metrics,
+                ))
             } else {
                 None
             };
@@ -656,7 +663,7 @@ impl Font {
                 .and_then(|b| self.place_bitmap(metrics.width as u32, metrics.height as u32, b));
             let info = if let Some((x, y)) = placed {
                 GlyphInfo {
-                    advance: metrics.advance_width / self.raster_scale,
+                    advance,
                     xmin: metrics.xmin,
                     ymin: metrics.ymin,
                     rect: [x, y, metrics.width as u32, metrics.height as u32],
@@ -665,7 +672,7 @@ impl Font {
             } else {
                 let mut fallback = self.faces[i].glyphs[&'?'];
                 fallback.source = None;
-                fallback.advance = metrics.advance_width / self.raster_scale;
+                fallback.advance = advance;
                 fallback
             };
             self.faces[i].indexed.insert(index, info);
@@ -692,48 +699,11 @@ impl Font {
         let f = &self.faces[id.0 as usize];
         let g = f.indexed[&index];
         let baseline = pen[1] + f.ascent;
-        let native = (
-            [
-                pen[0] + g.xmin as f32 / self.raster_scale,
-                baseline - (g.ymin as f32 + g.rect[3] as f32) / self.raster_scale,
-            ],
-            g.rect,
-        );
-        let (min, rect) = if self.text_raster_mode == TextRasterMode::Subpixel {
-            if let Some(Some(p)) = f.indexed_phases.get(&index) {
-                let (px, x) = subpixel::quantize(pen[0] * self.raster_scale);
-                let (py, y) = subpixel::quantize(baseline * self.raster_scale);
-                (
-                    [
-                        (px + p.origin[0] as f32) / self.raster_scale,
-                        (py + p.origin[1] as f32) / self.raster_scale,
-                    ],
-                    p.rect(x, y),
-                )
-            } else {
-                native
-            }
+        let phase = if self.text_raster_mode == TextRasterMode::Subpixel {
+            f.indexed_phases.get(&index).copied().flatten()
         } else {
-            native
+            None
         };
-        let [x, y, w, h] = rect;
-        if w == 0 || h == 0 {
-            return None;
-        }
-        Some(GlyphQuad {
-            min,
-            max: [
-                min[0] + w as f32 / self.raster_scale,
-                min[1] + h as f32 / self.raster_scale,
-            ],
-            uv_min: [
-                x as f32 / self.atlas_w as f32,
-                y as f32 / self.atlas_h as f32,
-            ],
-            uv_max: [
-                (x + w) as f32 / self.atlas_w as f32,
-                (y + h) as f32 / self.atlas_h as f32,
-            ],
-        })
+        self.place_quad(g, phase, [pen[0], baseline])
     }
 }

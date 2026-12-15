@@ -97,9 +97,10 @@ impl super::Font {
         let face = &self.faces[id.0 as usize];
         let entry = face.color_glyphs.get(&index)?.as_ref().ok()?;
         let [x, y, w, h] = entry.rect;
+        let anchor = self.bitmap_anchor([pen[0], pen[1] + face.ascent]);
         let min = [
-            pen[0] + entry.origin[0] as f32 / self.raster_scale,
-            pen[1] + face.ascent + entry.origin[1] as f32 / self.raster_scale,
+            anchor[0] + entry.origin[0] as f32 / self.raster_scale,
+            anchor[1] + entry.origin[1] as f32 / self.raster_scale,
         ];
         Some(super::GlyphQuad {
             min,

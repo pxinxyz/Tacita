@@ -240,3 +240,30 @@ fn attached_marks_do_not_shift_selection_cells() {
     });
     assert_eq!(cells, 1);
 }
+
+#[test]
+fn fractional_density_preserves_layout_and_matches_plain_and_indexed_positions() {
+    let mut font = Font::new(FONT, 15.7).unwrap();
+    let id = FontId::DEFAULT;
+    let index = font.faces[0].inner.lookup_glyph_index('A');
+    let width = font.char_advance(id, 'A');
+    let height = font.line_height();
+    for scale in [1.25, 1.375, 1.5, 1.75] {
+        let mut scaled = font.rescaled(scale).unwrap();
+        assert_eq!(scaled.line_height(), height);
+        assert_eq!(scaled.char_advance(id, 'A'), width);
+        for mode in [TextRasterMode::Legacy, TextRasterMode::Subpixel] {
+            scaled.set_text_raster_mode(mode);
+            let pen = [-2.375, 9.625];
+            let (next, plain) = scaled.glyph_quad(id, 'A', pen);
+            let plain = plain.unwrap();
+            let indexed = scaled.indexed_quad(id, index, pen).unwrap();
+            assert_eq!(next, [pen[0] + width, pen[1]]);
+            assert_eq!(plain.min, indexed.min);
+            assert_eq!(plain.max, indexed.max);
+            for v in plain.min.into_iter().chain(plain.max) {
+                assert!((v * scale - (v * scale).round()).abs() < 1e-4);
+            }
+        }
+    }
+}

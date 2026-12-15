@@ -42,6 +42,33 @@ pub(super) fn quantize(value: f32) -> (f32, u8) {
     (value - fraction + f32::from(phase / 4), phase % 4)
 }
 
+pub(super) fn native_bitmap(
+    font: &fontdue::Font,
+    index: u16,
+    size: f32,
+    scale: f32,
+    metrics: fontdue::Metrics,
+) -> Vec<u8> {
+    let px = size * scale;
+    let w = metrics.width;
+    let h = metrics.height;
+    if scale % 1. == 0. || w == 0 || h == 0 || w > 512 || h > 512 {
+        return font.rasterize_indexed(index, px).1;
+    }
+    let (high, fine) = font.rasterize_indexed(index, px * 2.);
+    let dx = high.xmin - 2 * metrics.xmin;
+    let dy = 2 * (metrics.ymin + h as i32) - high.ymin - high.height as i32;
+    let mut sums = alloc::vec![0u16;w*h];
+    for (i, coverage) in fine.into_iter().enumerate() {
+        let x = (i % high.width) as i32 + dx;
+        let y = (i / high.width) as i32 + dy;
+        if x >= 0 && y >= 0 && x < 2 * w as i32 && y < 2 * h as i32 {
+            sums[(y as usize / 2) * w + x as usize / 2] += u16::from(coverage);
+        }
+    }
+    sums.into_iter().map(|sum| ((sum + 2) / 4) as u8).collect()
+}
+
 pub(super) fn rasterize(
     font: &fontdue::Font,
     ch: char,
