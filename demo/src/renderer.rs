@@ -31,28 +31,53 @@ pub(crate) struct FrameCommands {
     device: wgpu::Device,
     encoder: Option<wgpu::CommandEncoder>,
     belt: wgpu::util::StagingBelt,
+    bytes: u64,
+    draws: u64,
+    timer: Option<crate::gpu_timing::GpuTimer>,
+    timing: Option<(usize, wgpu::QuerySet)>,
 }
 
 impl FrameCommands {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(device: &wgpu::Device, timer: Option<crate::gpu_timing::GpuTimer>) -> Self {
         Self {
             device: device.clone(),
             encoder: None,
+            bytes: 0,
+            draws: 0,
+            timer,
+            timing: None,
             belt: wgpu::util::StagingBelt::new(device.clone(), 256 * 1024),
         }
     }
 
     fn take_encoder(&mut self) -> wgpu::CommandEncoder {
         self.encoder.take().unwrap_or_else(|| {
-            self.device
+            let mut encoder = self
+                .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("GUI frame"),
-                })
+                });
+            self.timing = self
+                .timer
+                .as_mut()
+                .and_then(|timer| timer.begin(&self.device));
+            if let Some((i, set)) = &self.timing {
+                drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Frame start"),
+                    timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                        query_set: set,
+                        beginning_of_pass_write_index: Some(*i as u32 * 2),
+                        end_of_pass_write_index: None,
+                    }),
+                }));
+            }
+            encoder
         })
     }
 
     pub(crate) fn write_buffer(&mut self, target: &wgpu::Buffer, offset: u64, bytes: &[u8]) {
         if let Some(size) = wgpu::BufferSize::new(bytes.len() as u64) {
+            self.bytes += bytes.len() as u64;
             let mut encoder = self.take_encoder();
             self.belt
                 .write_buffer(&mut encoder, target, offset, size)
@@ -117,7 +142,6 @@ pub struct Renderer {
     vertex_pool: Vec<(wgpu::Buffer, u64)>,
     index_pool: Vec<(wgpu::Buffer, u64)>,
     stats: tacita::rendering::RenderStats,
-    timer: Option<crate::gpu_timing::GpuTimer>,
     offscreen_pipelines: [[wgpu::RenderPipeline; 6]; 2],
     targets: Vec<RenderTarget>,
     preview_aliases: Vec<(TextureId, TextureId)>,
@@ -345,7 +369,7 @@ impl Renderer {
         });
 
         Ok(Renderer {
-            frame: FrameCommands::new(&device),
+            frame: FrameCommands::new(&device, timer),
             capture_path: None,
             frame_progress: crate::frame_watchdog::Progress::default(),
             instance,
@@ -410,7 +434,6 @@ impl Renderer {
                 allocations: 3,
                 ..Default::default()
             },
-            timer,
             offscreen_pipelines,
             targets: Vec::new(),
             preview_aliases: Vec::new(),
@@ -422,7 +445,7 @@ impl Renderer {
     }
 
     pub fn stats(&mut self) -> tacita::rendering::RenderStats {
-        if let Some(timer) = &mut self.timer {
+        if let Some(timer) = &mut self.frame.timer {
             timer.poll(&self.device);
             self.stats.gpu_ms = timer.latest;
         }
@@ -440,7 +463,7 @@ impl Renderer {
         stats
     }
     pub fn timing_supported(&self) -> bool {
-        self.timer.is_some()
+        self.frame.timer.is_some()
     }
     pub fn reserve_geometry(&mut self, vertices: u64, indices: u64) {
         if vertices > self.vertex_capacity || indices > self.index_capacity {
@@ -782,7 +805,7 @@ impl Renderer {
             0,
             &proj_matrix(self.config.width, self.config.height, self.scale_factor),
         );
-        self.stats.draw_calls = draw_calls;
+        self.frame.draws += draw_calls;
         self.set_texture_alpha_mode(id, self.alpha_mode)?;
         Ok(())
     }
@@ -858,7 +881,7 @@ impl Renderer {
         if let Some((key, old, texture, cache)) = &mut self.color_atlas {
             if *key == id && texture.width() == w && texture.height() == h {
                 if *old != generation {
-                    write_atlas(cache, &self.queue, texture, pixels, w, h);
+                    self.frame.bytes += write_atlas(cache, &self.queue, texture, pixels, w, h);
                     *old = generation;
                 }
                 return;
@@ -896,7 +919,7 @@ impl Renderer {
             self.atlas_size = (w, h);
             eprintln!("[demo] atlas grew to {w}x{h} (generation {generation})");
         }
-        write_atlas(
+        self.frame.bytes += write_atlas(
             &mut self.coverage,
             &self.queue,
             &self.atlas_texture,
@@ -943,6 +966,7 @@ impl Renderer {
             }
             &padded
         };
+        self.frame.bytes += rgba.len() as u64;
         let texture = create_texture(
             &self.device,
             "gui host texture",
@@ -1024,6 +1048,9 @@ impl Renderer {
         self.frame.encoder = Some(encoder);
         match result {
             Ok(updates) => {
+                let passes = gallery.draw_count();
+                self.frame.draws += passes;
+                self.frame.bytes += passes * tacita::effects::EFFECT_UNIFORM_SIZE as u64;
                 for (id, texture) in updates {
                     self.effects.add_texture(id, &texture);
                     let bg = create_bind_group(
@@ -1050,6 +1077,8 @@ impl Renderer {
     ) {
         self.render_inner(draw, chrome, cursor, backdrop);
         self.frame.submit(&self.queue);
+        self.stats.draw_calls = std::mem::take(&mut self.frame.draws);
+        self.stats.uploaded_bytes = std::mem::take(&mut self.frame.bytes);
     }
 
     fn render_inner(
@@ -1117,13 +1146,6 @@ impl Renderer {
         let total_index_bytes =
             (index_bytes.len() + chrome_index_bytes.len() + cursor_index_bytes.len()) as u64;
         self.reserve_geometry(total_vertex_bytes, total_index_bytes);
-        self.stats.uploaded_bytes = total_vertex_bytes
-            + total_index_bytes
-            + if self.optimization.enabled() {
-                self.plan.instances().len() as u64 * 80
-            } else {
-                0
-            };
         self.frame
             .write_buffer(&self.vertex_buffer, 0, vertex_bytes);
         self.frame.write_buffer(&self.index_buffer, 0, index_bytes);
@@ -1186,12 +1208,9 @@ impl Renderer {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        let timing = self
-            .timer
-            .as_mut()
-            .and_then(|timer| timer.begin(&self.device));
         let mut draw_calls = 0;
         let mut encoder = self.frame.take_encoder();
+        let timing = self.frame.timing.take();
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("gui pass"),
@@ -1227,7 +1246,7 @@ impl Renderer {
                     .as_ref()
                     .map(|(i, set)| wgpu::RenderPassTimestampWrites {
                         query_set: set,
-                        beginning_of_pass_write_index: Some(*i as u32 * 2),
+                        beginning_of_pass_write_index: None,
                         end_of_pass_write_index: Some(*i as u32 * 2 + 1),
                     }),
                 occlusion_query_set: None,
@@ -1364,7 +1383,7 @@ impl Renderer {
                 None
             }
         });
-        if let (Some(timer), Some((index, _))) = (&self.timer, &timing) {
+        if let (Some(timer), Some((index, _))) = (&self.frame.timer, &timing) {
             timer.resolve(&mut encoder, *index);
         }
         self.frame_progress
@@ -1376,10 +1395,10 @@ impl Renderer {
                 eprintln!("[capture] {error}");
             }
         }
-        if let (Some(timer), Some((index, _))) = (&self.timer, &timing) {
+        if let (Some(timer), Some((index, _))) = (&self.frame.timer, &timing) {
             timer.map(*index);
         }
-        self.stats.draw_calls = draw_calls
+        self.frame.draws += draw_calls
             + u64::from(!chrome.indices.is_empty())
             + u64::from(!cursor.indices.is_empty());
         self.window.pre_present_notify();
@@ -1503,8 +1522,10 @@ fn write_atlas(
     pixels: &[u8],
     w: u32,
     h: u32,
-) {
+) -> u64 {
+    let mut uploaded = 0;
     let Ok(()) = cache.update_native(pixels, [w, h], |[x, y, width, height], rgba| {
+        uploaded = rgba.len() as u64;
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture,
@@ -1526,6 +1547,7 @@ fn write_atlas(
         );
         Ok::<(), std::convert::Infallible>(())
     });
+    uploaded
 }
 
 fn create_effect_pipeline(

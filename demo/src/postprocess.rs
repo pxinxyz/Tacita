@@ -261,6 +261,10 @@ impl Gallery {
             registered: false,
         }
     }
+    pub fn draw_count(&self) -> u64 {
+        (1 + self.blur.passes.len() + self.bloom.passes.len()) as u64
+    }
+
     pub fn prepare(
         &mut self,
         resources: &GpuResources<'_>,

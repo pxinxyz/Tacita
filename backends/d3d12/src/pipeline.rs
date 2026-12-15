@@ -155,6 +155,7 @@ pub(crate) struct StagingPage {
 
 #[derive(Default)]
 pub(crate) struct TransferPool {
+    pub(crate) pending_bytes: u64,
     pages: std::collections::VecDeque<StagingPage>,
     idle: Vec<UploadRing>,
     allocations: u64,
@@ -412,6 +413,15 @@ impl Pipeline {
         stats.reuses += self.transfers.reuses;
         stats
     }
+    pub(crate) fn begin_stats(&mut self) {
+        self.stats.uploaded_bytes = std::mem::take(&mut self.transfers.pending_bytes);
+        self.stats.draw_calls = 0;
+    }
+
+    pub(crate) fn finish_stats(&mut self) {
+        self.stats.uploaded_bytes += std::mem::take(&mut self.transfers.pending_bytes);
+    }
+
     pub(crate) fn reserve_upload_capacity(&mut self, bytes: u64) -> Result<(), BackendError> {
         if !(1024..=128 * 1024 * 1024).contains(&bytes) {
             return Err(BackendError::InvalidTextureData(
@@ -667,6 +677,10 @@ impl Pipeline {
         viewport_size: [f32; 2],
         options: RenderOptions<'_>,
     ) -> Result<(), BackendError> {
+        if !sync.batching {
+            self.begin_stats();
+        }
+
         self.sweep_retirements(sync)?;
         let RenderOptions {
             sampled: sampled_target,
@@ -716,6 +730,25 @@ impl Pipeline {
         }
         if let Some(value) = self.slots[slot_index].last_signaled {
             self.wait_tracked(sync, value)?;
+            if pass == 0 {
+                let mut total = 0.;
+                let mut valid = true;
+                for previous in self
+                    .slots
+                    .iter()
+                    .skip(base)
+                    .step_by(FRAMES_IN_FLIGHT)
+                    .take_while(|s| s.last_signaled == Some(value))
+                {
+                    if let Some(ms) = previous.timer.read()? {
+                        total += ms;
+                    } else {
+                        valid = false;
+                        break;
+                    }
+                }
+                self.stats.gpu_ms = valid.then_some(total);
+            }
         }
         let states = &mut self.rasters[raster];
         let command_flags = |texture: TextureId, effect: tacita::effects::DrawEffects| {
@@ -801,11 +834,9 @@ impl Pipeline {
                 self.free_rings.push(old);
             }
         }
-        if slot.last_signaled.is_some() {
-            self.stats.gpu_ms = slot.timer.read()?;
-        }
-        self.stats.uploaded_bytes = required;
-        self.stats.draw_calls = 0;
+        self.stats.uploaded_bytes += 64
+            + (vertex_bytes.len() + index_bytes.len() + quad_bytes.len()) as u64
+            + self.effect_plan.records(draw_data).len() as u64 * effect_stride;
 
         let projection_columns: [f32; 16] = [
             2.0 * scale_factor / width,

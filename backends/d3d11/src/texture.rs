@@ -107,6 +107,7 @@ fn update_region(
 }
 
 pub(crate) struct TextureSet {
+    pub(crate) pending_bytes: u64,
     atlas: Texture,
     coverage: tacita::rendering::AtlasCache,
     host: HashMap<u64, Texture>,
@@ -194,6 +195,7 @@ impl TextureSet {
         Ok(Self {
             atlas,
             coverage: Default::default(),
+            pending_bytes: 0,
             host: HashMap::new(),
         })
     }
@@ -228,6 +230,7 @@ impl TextureSet {
                         crate::TextureEncoding::Linear,
                     )?;
                 }
+                self.pending_bytes += rgba.len() as u64;
                 Ok(())
             })
     }
@@ -252,6 +255,7 @@ impl TextureSet {
             {
                 return cache.update(rgba, size, |region, data| {
                     update_region(context, &host.texture, region, data);
+                    self.pending_bytes += data.len() as u64;
                     Ok(())
                 });
             }
@@ -268,6 +272,7 @@ impl TextureSet {
             encoding,
             tacita::rendering::AtlasCache::from_rgba(rgba, size),
         )));
+        self.pending_bytes += rgba.len() as u64;
         self.host.insert(id.0, texture);
         Ok(())
     }
@@ -310,6 +315,7 @@ impl TextureSet {
             )));
         }
         let texture = create_texture(device, rgba, width, height, D3D11_USAGE_IMMUTABLE, encoding)?;
+        self.pending_bytes += rgba.len() as u64;
         self.host.insert(id.0, texture);
         Ok(())
     }

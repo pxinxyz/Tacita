@@ -496,3 +496,31 @@ fn sparse_font_changes_preserve_unchanged_texels() {
         assert_eq!(pixel(&data, 32, 32)[0], pixels[index]);
     }
 }
+
+#[test]
+fn frame_totals_cover_nested_passes_and_atlas_uploads() {
+    let mut h = Harness::new();
+    let (v, i, c) = full_quad(TextureId::WHITE);
+    let draw = DrawData {
+        vertices: &v,
+        indices: &i,
+        commands: &c,
+        effects: &[],
+    };
+    h.backend.upload_atlas(&[255; 12], 4, 3).unwrap();
+    h.render(&draw);
+    h.render(&draw);
+    let one = h.backend.stats();
+    h.backend
+        .record_frame(|b| {
+            b.render(&draw, h.target.rtv(), [64.; 2])?;
+            b.upload_atlas(&[231; 12], 4, 3)?;
+            b.record_frame(|b| b.render(&draw, h.target.rtv(), [64.; 2]))
+        })
+        .unwrap();
+    let two = h.backend.stats();
+    assert_eq!(two.draw_calls, 2);
+    assert_eq!(two.uploaded_bytes, one.uploaded_bytes * 2 + 12);
+    h.backend.record_frame(|_| Ok(())).unwrap();
+    assert_eq!(h.backend.stats().draw_calls, 0);
+}

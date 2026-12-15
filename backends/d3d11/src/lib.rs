@@ -164,6 +164,7 @@ pub struct D3d11Backend {
     vertex_pool: Vec<(u32, ID3D11Buffer)>,
     index_pool: Vec<(u32, ID3D11Buffer)>,
     stats: RenderStats,
+    recording: bool,
     device: Device,
     context: Context,
     pipeline: Pipeline,
@@ -186,6 +187,7 @@ impl D3d11Backend {
             timer: timing::GpuTimer::new(device)?,
             vertex_pool: Vec::new(),
             index_pool: Vec::new(),
+            recording: false,
             stats: RenderStats {
                 allocations: 3,
                 ..Default::default()
@@ -325,6 +327,24 @@ impl D3d11Backend {
         self.requested_samples = None;
     }
 
+    pub fn record_frame<T>(
+        &mut self,
+        record: impl FnOnce(&mut Self) -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        if self.recording {
+            return record(self);
+        }
+        self.recording = true;
+        self.stats.draw_calls = 0;
+        self.stats.uploaded_bytes = std::mem::take(&mut self.textures.pending_bytes);
+        self.timer.begin(&self.context);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record(self)));
+        self.timer.end(&self.context);
+        self.stats.uploaded_bytes += std::mem::take(&mut self.textures.pending_bytes);
+        self.recording = false;
+        result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+    }
+
     pub fn render(
         &mut self,
         draw_data: &DrawData,
@@ -341,6 +361,11 @@ impl D3d11Backend {
         viewport_size: [f32; 2],
         expected: Option<u32>,
     ) -> Result<(), BackendError> {
+        if !self.recording {
+            return self.record_frame(|backend| {
+                backend.render_target(draw_data, target, viewport_size, expected)
+            });
+        }
         let [width, height] = viewport_size;
         let stencil_active = draw_data.effects.iter().any(|e| e.stencil != [0; 2]);
         let (attachment_size, samples) =
@@ -379,19 +404,18 @@ impl D3d11Backend {
         self.write_projection(width / self.scale_factor, height / self.scale_factor)?;
         self.bind_pipeline(target, width, height)?;
 
-        self.stats.uploaded_bytes = (if triangles {
-            draw_data.vertices.len() * 20 + draw_data.indices.len() * 4
-        } else {
-            0
-        }) as u64
+        self.stats.uploaded_bytes += 64
+            + (if triangles {
+                draw_data.vertices.len() * 20 + draw_data.indices.len() * 4
+            } else {
+                0
+            }) as u64
             + if self.optimization.enabled() {
                 self.plan.instances().len() as u64 * 80
             } else {
                 0
             };
-        self.stats.draw_calls = 0;
-        self.timer.begin(&self.context);
-        let result = (|| {
+        {
             if stencil_active {
                 let view = self
                     .pipeline
@@ -497,6 +521,7 @@ impl D3d11Backend {
                         *slot = Some(view);
                     }
                     self.write_effects(effects, flags)?;
+                    self.stats.uploaded_bytes += tacita::effects::EFFECT_UNIFORM_SIZE as u64;
                     unsafe {
                         self.context.PSSetConstantBuffers(
                             1,
@@ -550,9 +575,7 @@ impl D3d11Backend {
                 }
             }
             Ok(())
-        })();
-        self.timer.end(&self.context);
-        result
+        }
     }
 
     pub fn upload_strategy(&self) -> UploadStrategy {

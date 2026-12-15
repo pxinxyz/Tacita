@@ -475,6 +475,7 @@ fn upload_texture(
             .map_err(|e| BackendError::CommandRecording("command list close", e))?;
     }
     page.fence = ctx.sync.submit(ctx.queue, list.clone().into())?;
+    ctx.transfers.pending_bytes += rgba.len() as u64;
     ctx.retire_recording(allocator, list);
     Ok(Texture {
         resource: texture,

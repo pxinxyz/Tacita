@@ -479,9 +479,11 @@ impl D3d12Backend {
         if self.sync.batching {
             return record(self);
         }
+        self.pipeline.begin_stats();
         self.sync.batching = true;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record(self)));
         self.sync.batching = false;
+        self.pipeline.finish_stats();
         let flushed = self.sync.flush(&self.queue);
         match result {
             Ok(output) => flushed.and(output),
