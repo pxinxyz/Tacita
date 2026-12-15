@@ -229,7 +229,7 @@ impl Pipeline {
             }
             sets.push(next);
         }
-        let fence = sync.last_signaled_value();
+        let fence = sync.retirement_fence();
         for old in core::mem::replace(&mut self.rasters, sets) {
             for pso in old.pipelines.into_iter().flatten() {
                 self.retired.push_back(Retired {

@@ -270,6 +270,9 @@ pub struct FrameSync {
     fence: ID3D12Fence,
     event: HANDLE,
     next_value: u64,
+    batching: bool,
+    pending: Vec<Option<windows::Win32::Graphics::Direct3D12::ID3D12CommandList>>,
+    pending_queue: Option<Queue>,
 }
 
 impl FrameSync {
@@ -284,15 +287,57 @@ impl FrameSync {
             fence,
             event,
             next_value: 1,
+            batching: false,
+            pending: Vec::new(),
+            pending_queue: None,
         })
+    }
+
+    fn submit(
+        &mut self,
+        queue: &Queue,
+        list: windows::Win32::Graphics::Direct3D12::ID3D12CommandList,
+    ) -> Result<u64, BackendError> {
+        if self.next_value == u64::MAX || self.pending_queue.as_ref().is_some_and(|q| q != queue) {
+            return Err(BackendError::SignalFailed(
+                windows::core::Error::from_hresult(E_UNEXPECTED),
+            ));
+        }
+        self.pending_queue.get_or_insert_with(|| queue.clone());
+        self.pending.push(Some(list));
+        if self.batching {
+            Ok(self.next_value)
+        } else {
+            self.signal(queue)
+        }
+    }
+
+    fn retirement_fence(&self) -> u64 {
+        if self.pending.is_empty() {
+            self.last_signaled_value()
+        } else {
+            self.next_value
+        }
+    }
+
+    fn flush(&mut self, queue: &Queue) -> Result<(), BackendError> {
+        if !self.pending.is_empty() {
+            self.signal(queue)?;
+        }
+        Ok(())
     }
 
     pub fn signal(&mut self, queue: &Queue) -> Result<u64, BackendError> {
         let value = self.next_value;
-        if value == u64::MAX {
+        if value == u64::MAX || self.pending_queue.as_ref().is_some_and(|q| q != queue) {
             return Err(BackendError::SignalFailed(
                 windows::core::Error::from_hresult(E_UNEXPECTED),
             ));
+        }
+        if !self.pending.is_empty() {
+            unsafe { queue.ExecuteCommandLists(&self.pending) };
+            self.pending.clear();
+            self.pending_queue = None;
         }
         unsafe { queue.Signal(&self.fence, value) }
             .map_err(|e| BackendError::SignalFailed(e).with_device_reason(&self.device))?;
@@ -302,6 +347,9 @@ impl FrameSync {
     }
 
     pub fn wait(&self, value: u64) -> Result<(), BackendError> {
+        if value >= self.next_value && !self.pending.is_empty() {
+            return Err(BackendError::WaitFailed("frame is still recording".into()));
+        }
         while self.completed_value()? < value {
             unsafe { self.fence.SetEventOnCompletion(value, self.event) }.map_err(|e| {
                 BackendError::WaitFailed(format!("SetEventOnCompletion: {e}"))
@@ -422,6 +470,23 @@ impl D3d12Backend {
 
     pub fn queue(&self) -> &Queue {
         &self.queue
+    }
+
+    pub fn record_frame<T>(
+        &mut self,
+        record: impl FnOnce(&mut Self) -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        if self.sync.batching {
+            return record(self);
+        }
+        self.sync.batching = true;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record(self)));
+        self.sync.batching = false;
+        let flushed = self.sync.flush(&self.queue);
+        match result {
+            Ok(output) => flushed.and(output),
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
     }
 
     pub fn sync(&self) -> &FrameSync {
@@ -673,7 +738,12 @@ impl D3d12Backend {
                     ..Default::default()
                 },
             )
-            .map_err(|e| e.with_device_reason(&self.device))
+            .map_err(|e| e.with_device_reason(&self.device))?;
+        if !self.sync.pending.is_empty() {
+            self.pipeline
+                .retain_target(target, self.sync.retirement_fence());
+        }
+        Ok(())
     }
 
     pub fn retirement_queue_len(&self) -> usize {
@@ -687,6 +757,7 @@ impl D3d12Backend {
 
 impl Drop for D3d12Backend {
     fn drop(&mut self) {
+        let _ = self.sync.flush(&self.queue);
         let _ = self.sync.wait(self.sync.last_signaled_value());
     }
 }

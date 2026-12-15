@@ -95,7 +95,7 @@ impl EffectsRenderer {
     pub fn prepare_alpha(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        frame: &mut crate::renderer::FrameCommands,
         draw: &DrawData,
         banks: tacita::rendering::EffectBanks,
         filters: &tacita::rendering::TextureFilters,
@@ -169,7 +169,7 @@ impl EffectsRenderer {
             };
             self.prepared.push(group);
         }
-        queue.write_buffer(&self.buffer, 0, &self.upload);
+        frame.write_buffer(&self.buffer, 0, &self.upload);
     }
     pub fn binding_alpha(&self, index: u32, flags: u32) -> Option<(&wgpu::BindGroup, u32)> {
         let index = index.checked_add(self.banks.index(flags).checked_mul(self.bank_size)?)?;

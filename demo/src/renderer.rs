@@ -27,7 +27,51 @@ struct RenderTarget {
     stencil: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 
+pub(crate) struct FrameCommands {
+    device: wgpu::Device,
+    encoder: Option<wgpu::CommandEncoder>,
+    belt: wgpu::util::StagingBelt,
+}
+
+impl FrameCommands {
+    fn new(device: &wgpu::Device) -> Self {
+        Self {
+            device: device.clone(),
+            encoder: None,
+            belt: wgpu::util::StagingBelt::new(device.clone(), 256 * 1024),
+        }
+    }
+
+    fn take_encoder(&mut self) -> wgpu::CommandEncoder {
+        self.encoder.take().unwrap_or_else(|| {
+            self.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("GUI frame"),
+                })
+        })
+    }
+
+    pub(crate) fn write_buffer(&mut self, target: &wgpu::Buffer, offset: u64, bytes: &[u8]) {
+        if let Some(size) = wgpu::BufferSize::new(bytes.len() as u64) {
+            let mut encoder = self.take_encoder();
+            self.belt
+                .write_buffer(&mut encoder, target, offset, size)
+                .copy_from_slice(bytes);
+            self.encoder = Some(encoder);
+        }
+    }
+
+    fn submit(&mut self, queue: &wgpu::Queue) {
+        if let Some(encoder) = self.encoder.take() {
+            self.belt.finish();
+            queue.submit([encoder.finish()]);
+            self.belt.recall();
+        }
+    }
+}
+
 pub struct Renderer {
+    frame: FrameCommands,
     capture_path: Option<std::path::PathBuf>,
     frame_progress: crate::frame_watchdog::Progress,
     optimization: DrawOptimization,
@@ -293,6 +337,7 @@ impl Renderer {
         });
 
         Ok(Renderer {
+            frame: FrameCommands::new(&device),
             capture_path: None,
             frame_progress: crate::frame_watchdog::Progress::default(),
             instance,
@@ -584,7 +629,7 @@ impl Renderer {
                 .any(|cmd| self.filters.flags(self.source_texture(cmd.texture)) != 0),
         );
         self.effects
-            .prepare_alpha(&self.device, &self.queue, draw, banks, &self.filters);
+            .prepare_alpha(&self.device, &mut self.frame, draw, banks, &self.filters);
         let triangles = !self.optimization.enabled()
             || self
                 .plan
@@ -594,9 +639,9 @@ impl Renderer {
         let vertices = if triangles { draw.vertices } else { &[] };
         let indices = if triangles { draw.indices } else { &[] };
         self.reserve_geometry((vertices.len() * 20) as u64, (indices.len() * 4) as u64);
-        self.queue
+        self.frame
             .write_buffer(&self.vertex_buffer, 0, vertex_bytes(vertices));
-        self.queue
+        self.frame
             .write_buffer(&self.index_buffer, 0, index_bytes(indices));
         let clear = if self.alpha_mode == AlphaMode::Premultiplied {
             [
@@ -608,16 +653,12 @@ impl Renderer {
         } else {
             clear
         };
-        self.queue
+        self.frame
             .write_buffer(&self.proj_buffer, 0, &proj_matrix(size[0], size[1], scale));
         let target = &self.targets[index];
         let view = target.texture.create_view(&Default::default());
         let pipelines = &self.offscreen_pipelines[usize::from(mode == ColorMode::Srgb)];
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("GUI offscreen"),
-            });
+        let mut encoder = self.frame.take_encoder();
         let mut draw_calls = 0;
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -732,8 +773,9 @@ impl Renderer {
                 }
             }
         }
-        self.queue.submit([encoder.finish()]);
-        self.queue.write_buffer(
+
+        self.frame.encoder = Some(encoder);
+        self.frame.write_buffer(
             &self.proj_buffer,
             0,
             &proj_matrix(self.config.width, self.config.height, self.scale_factor),
@@ -925,14 +967,17 @@ impl Renderer {
         let gallery = self
             .gallery
             .get_or_insert_with(|| crate::postprocess::Gallery::new(&resources));
-        match gallery.prepare(
+        let mut encoder = self.frame.take_encoder();
+        let result = gallery.prepare(
             &resources,
             &self.image_pipeline,
             phase,
             blur,
-            threshold,
-            intensity,
-        ) {
+            (threshold, intensity),
+            &mut encoder,
+        );
+        self.frame.encoder = Some(encoder);
+        match result {
             Ok(updates) => {
                 for (id, texture) in updates {
                     self.effects.add_texture(id, &texture);
@@ -958,6 +1003,17 @@ impl Renderer {
         cursor: &OrbitalCursor,
         backdrop: [u8; 4],
     ) {
+        self.render_inner(draw, chrome, cursor, backdrop);
+        self.frame.submit(&self.queue);
+    }
+
+    fn render_inner(
+        &mut self,
+        draw: &DrawData,
+        chrome: &ChromeMesh,
+        cursor: &OrbitalCursor,
+        backdrop: [u8; 4],
+    ) {
         if self.config.width == 0 || self.config.height == 0 {
             return;
         }
@@ -974,7 +1030,7 @@ impl Renderer {
                 .any(|cmd| self.filters.flags(self.source_texture(cmd.texture)) != 0),
         );
         self.effects
-            .prepare_alpha(&self.device, &self.queue, draw, banks, &self.filters);
+            .prepare_alpha(&self.device, &mut self.frame, draw, banks, &self.filters);
         self.ensure_msaa();
         let stencil_active = draw.effects.iter().any(|e| e.stencil != [0; 2]);
         if stencil_active
@@ -1027,28 +1083,28 @@ impl Renderer {
             } else {
                 0
             };
-        self.queue
+        self.frame
             .write_buffer(&self.vertex_buffer, 0, vertex_bytes);
-        self.queue.write_buffer(&self.index_buffer, 0, index_bytes);
+        self.frame.write_buffer(&self.index_buffer, 0, index_bytes);
         if !chrome.indices.is_empty() {
-            self.queue.write_buffer(
+            self.frame.write_buffer(
                 &self.vertex_buffer,
                 vertex_bytes.len() as u64,
                 chrome_vertex_bytes,
             );
-            self.queue.write_buffer(
+            self.frame.write_buffer(
                 &self.index_buffer,
                 index_bytes.len() as u64,
                 chrome_index_bytes,
             );
         }
         if !cursor.indices.is_empty() {
-            self.queue.write_buffer(
+            self.frame.write_buffer(
                 &self.vertex_buffer,
                 (vertex_bytes.len() + chrome_vertex_bytes.len()) as u64,
                 cursor_vertex_bytes,
             );
-            self.queue.write_buffer(
+            self.frame.write_buffer(
                 &self.index_buffer,
                 (index_bytes.len() + chrome_index_bytes.len()) as u64,
                 cursor_index_bytes,
@@ -1094,9 +1150,7 @@ impl Renderer {
             .as_mut()
             .and_then(|timer| timer.begin(&self.device));
         let mut draw_calls = 0;
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("gui") });
+        let mut encoder = self.frame.take_encoder();
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("gui pass"),
@@ -1286,7 +1340,8 @@ impl Renderer {
         }
         self.frame_progress
             .mark(crate::frame_watchdog::Stage::Submit);
-        self.queue.submit([encoder.finish()]);
+        self.frame.encoder = Some(encoder);
+        self.frame.submit(&self.queue);
         if let Some(capture) = capture {
             if let Err(error) = capture.write(&self.device) {
                 eprintln!("[capture] {error}");

@@ -210,6 +210,15 @@ impl PostProcessor {
         source: TextureId,
         plan: &FilterPlan,
     ) -> Result<TextureId, BackendError> {
+        backend.record_frame(|backend| self.process_passes(backend, source, plan))
+    }
+
+    fn process_passes(
+        &mut self,
+        backend: &mut D3d12Backend,
+        source: TextureId,
+        plan: &FilterPlan,
+    ) -> Result<TextureId, BackendError> {
         if self.ids.contains(&source)
             || backend.pipeline.texture_size(source) != Some(plan.input_size())
         {

@@ -11,20 +11,20 @@ use windows::core::PCSTR;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12SerializeRootSignature, ID3D12CommandAllocator, ID3D12CommandList,
-    ID3D12GraphicsCommandList, ID3D12PipelineState, ID3D12Resource, ID3D12RootSignature,
-    D3D12_BLEND_DESC, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD,
-    D3D12_BLEND_SRC_ALPHA, D3D12_COLOR_WRITE_ENABLE_ALL, D3D12_COMMAND_LIST_TYPE_DIRECT,
-    D3D12_COMPARISON_FUNC_ALWAYS, D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF,
-    D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CULL_MODE_NONE, D3D12_DEPTH_STENCIL_DESC,
-    D3D12_DEPTH_WRITE_MASK_ZERO, D3D12_DESCRIPTOR_RANGE, D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-    D3D12_FILL_MODE_SOLID, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_GRAPHICS_PIPELINE_STATE_DESC,
-    D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_UPLOAD, D3D12_INDEX_BUFFER_VIEW,
-    D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, D3D12_INPUT_ELEMENT_DESC, D3D12_INPUT_LAYOUT_DESC,
-    D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, D3D12_RASTERIZER_DESC, D3D12_RENDER_TARGET_BLEND_DESC,
-    D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_FLAG_NONE,
-    D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_ROOT_DESCRIPTOR, D3D12_ROOT_DESCRIPTOR_TABLE,
-    D3D12_ROOT_PARAMETER, D3D12_ROOT_PARAMETER_0, D3D12_ROOT_PARAMETER_TYPE_CBV,
+    D3D12SerializeRootSignature, ID3D12CommandAllocator, ID3D12GraphicsCommandList,
+    ID3D12PipelineState, ID3D12Resource, ID3D12RootSignature, D3D12_BLEND_DESC,
+    D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD, D3D12_BLEND_SRC_ALPHA,
+    D3D12_COLOR_WRITE_ENABLE_ALL, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMPARISON_FUNC_ALWAYS,
+    D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CULL_MODE_NONE,
+    D3D12_DEPTH_STENCIL_DESC, D3D12_DEPTH_WRITE_MASK_ZERO, D3D12_DESCRIPTOR_RANGE,
+    D3D12_DESCRIPTOR_RANGE_TYPE_SRV, D3D12_FILL_MODE_SOLID, D3D12_FILTER_MIN_MAG_MIP_POINT,
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
+    D3D12_HEAP_TYPE_UPLOAD, D3D12_INDEX_BUFFER_VIEW, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+    D3D12_INPUT_ELEMENT_DESC, D3D12_INPUT_LAYOUT_DESC, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+    D3D12_RASTERIZER_DESC, D3D12_RENDER_TARGET_BLEND_DESC, D3D12_RESOURCE_DESC,
+    D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ,
+    D3D12_ROOT_DESCRIPTOR, D3D12_ROOT_DESCRIPTOR_TABLE, D3D12_ROOT_PARAMETER,
+    D3D12_ROOT_PARAMETER_0, D3D12_ROOT_PARAMETER_TYPE_CBV,
     D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, D3D12_ROOT_SIGNATURE_DESC,
     D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT, D3D12_SHADER_BYTECODE,
     D3D12_SHADER_VISIBILITY_PIXEL, D3D12_SHADER_VISIBILITY_VERTEX,
@@ -166,7 +166,7 @@ struct FrameSlot {
 }
 
 impl FrameSlot {
-    fn new(device: &Device, queue: &Queue) -> Result<Self, BackendError> {
+    fn new(device: &Device, queue: &Queue, capacity: u64) -> Result<Self, BackendError> {
         let allocator: ID3D12CommandAllocator =
             unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) }
                 .map_err(BackendError::CommandAllocatorCreation)?;
@@ -179,7 +179,7 @@ impl FrameSlot {
         Ok(Self {
             allocator,
             list,
-            ring: UploadRing::new(device, RING_INITIAL_CAPACITY)?,
+            ring: UploadRing::new(device, capacity)?,
             last_signaled: None,
             stencil: None,
             timer: crate::timing::GpuTimer::new(device, queue)?,
@@ -214,6 +214,8 @@ pub(crate) struct Pipeline {
     textures: TextureSet,
     slots: Vec<FrameSlot>,
     current_slot: usize,
+    draw_fence: u64,
+    pass: usize,
     retired: std::collections::VecDeque<Retired>,
     full_idle_waits: u64,
     free_rings: Vec<UploadRing>,
@@ -258,7 +260,7 @@ impl Pipeline {
 
         let mut slots = Vec::with_capacity(FRAMES_IN_FLIGHT);
         for _ in 0..FRAMES_IN_FLIGHT {
-            slots.push(FrameSlot::new(device, queue)?);
+            slots.push(FrameSlot::new(device, queue, RING_INITIAL_CAPACITY)?);
         }
 
         Ok(Self {
@@ -275,6 +277,8 @@ impl Pipeline {
             textures,
             slots,
             current_slot: 0,
+            draw_fence: 0,
+            pass: 0,
             retired,
             full_idle_waits: 0,
             free_rings: Vec::new(),
@@ -391,7 +395,7 @@ impl Pipeline {
             .set(id, tacita::rendering::TextureSampling::Nearest);
         self.texture_alpha.retain(|(key, _)| *key != id);
         self.retired.push_back(Retired {
-            fence: sync.last_signaled_value(),
+            fence: sync.retirement_fence(),
             kind: RetiredKind::TextureSlot(resource, slot),
         });
         Ok(true)
@@ -472,11 +476,7 @@ impl Pipeline {
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
         );
         unsafe { list.Close() }.map_err(|e| BackendError::CommandRecording("capture close", e))?;
-        let submitted: ID3D12CommandList = list.clone().into();
-        unsafe {
-            self.queue.ExecuteCommandLists(&[Some(submitted)]);
-        }
-        let fence = sync.signal(&self.queue)?;
+        let fence = sync.submit(&self.queue, list.clone().into())?;
         self.retired.push_back(Retired {
             fence,
             kind: RetiredKind::CommandRecording(allocator, list),
@@ -486,6 +486,13 @@ impl Pipeline {
             kind: RetiredKind::Resource(source.clone()),
         });
         Ok(())
+    }
+
+    pub(super) fn retain_target(&mut self, target: &ID3D12Resource, fence: u64) {
+        self.retired.push_back(Retired {
+            fence,
+            kind: RetiredKind::Resource(target.clone()),
+        });
     }
 
     fn sweep_retirements(&mut self, sync: &FrameSync) -> Result<(), BackendError> {
@@ -576,7 +583,22 @@ impl Pipeline {
                 .iter()
                 .any(|cmd| self.filters.flags(cmd.texture) != 0),
         );
-        let slot_index = self.current_slot;
+        let pass = if self.draw_fence == sync.next_value {
+            self.pass + 1
+        } else {
+            0
+        };
+        let base = if pass == 0 {
+            self.current_slot
+        } else {
+            (self.current_slot + FRAMES_IN_FLIGHT - 1) % FRAMES_IN_FLIGHT
+        };
+        let slot_index = base + pass * FRAMES_IN_FLIGHT;
+        while self.slots.len() <= slot_index {
+            self.slots
+                .push(FrameSlot::new(&self.device, &self.queue, 65536)?);
+            self.stats.allocations += 1;
+        }
         if let Some(value) = self.slots[slot_index].last_signaled {
             self.wait_tracked(sync, value)?;
         }
@@ -619,7 +641,9 @@ impl Pipeline {
         let effect_stride = tacita::effects::EFFECT_UNIFORM_SIZE as u64;
         let required =
             effects_offset + (draw_data.effects.len() as u64 + 1) * effect_stride * banks.count();
-        let desired = required.max(self.minimum_ring).next_power_of_two();
+        let desired = required
+            .max(if pass == 0 { self.minimum_ring } else { 65536 })
+            .next_power_of_two();
         if desired > 128 * 1024 * 1024 {
             return Err(BackendError::InvalidTextureData(
                 "upload ring exceeds 128 MiB".into(),
@@ -943,10 +967,8 @@ impl Pipeline {
             slot.list
                 .Close()
                 .map_err(|e| BackendError::CommandRecording("command list close", e))?;
-            let list: ID3D12CommandList = slot.list.clone().into();
-            self.queue.ExecuteCommandLists(&[Some(list)]);
         }
-        let fence = sync.signal(&self.queue)?;
+        let fence = sync.submit(&self.queue, slot.list.clone().into())?;
         slot.last_signaled = Some(fence);
         if let (Some(source), Some((target, _))) = (sampled_target, resolve) {
             for resource in [source, target] {
@@ -956,7 +978,9 @@ impl Pipeline {
                 });
             }
         }
-        self.current_slot = (slot_index + 1) % self.slots.len();
+        self.current_slot = (base + 1) % FRAMES_IN_FLIGHT;
+        self.draw_fence = fence;
+        self.pass = pass;
         Ok(())
     }
 }

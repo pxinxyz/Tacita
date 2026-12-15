@@ -267,21 +267,17 @@ impl Gallery {
         pipeline: &wgpu::RenderPipeline,
         phase: f32,
         blur: Blur,
-        threshold: f32,
-        intensity: f32,
+        (threshold, intensity): (f32, f32),
+        encoder: &mut wgpu::CommandEncoder,
     ) -> Result<Vec<(TextureId, wgpu::Texture)>, tacita::effects::EffectError> {
-        let device = resources.device;
         let queue = resources.queue;
         let blur_plan = FilterPlan::blur(SIZE, blur)?;
         let bloom_plan = FilterPlan::bloom(SIZE, blur, threshold, intensity)?;
         let blur_changed = self.blur.prepare(resources, &self.capture, &blur_plan);
         let bloom_changed = self.bloom.prepare(resources, &self.capture, &bloom_plan);
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("gallery scene / snapshot / blur / bloom"),
-        });
         self.scene.encode(
             queue,
-            &mut encoder,
+            encoder,
             pipeline,
             DrawEffects {
                 filter: ImageFilter {
@@ -304,10 +300,8 @@ impl Gallery {
             self.capture.as_image_copy(),
             self.capture.size(),
         );
-        self.blur.encode(queue, &mut encoder, pipeline, &blur_plan);
-        self.bloom
-            .encode(queue, &mut encoder, pipeline, &bloom_plan);
-        queue.submit([encoder.finish()]);
+        self.blur.encode(queue, encoder, pipeline, &blur_plan);
+        self.bloom.encode(queue, encoder, pipeline, &bloom_plan);
         let mut updates = Vec::new();
         if !self.registered {
             updates.push((SCENE, self.capture.clone()));

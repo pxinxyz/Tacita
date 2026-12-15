@@ -267,6 +267,7 @@ impl OffscreenTarget {
         sync: &mut FrameSync,
         f: impl FnOnce(&ID3D12GraphicsCommandList),
     ) -> Result<(), BackendError> {
+        sync.flush(queue)?;
         sync.completed_value()?;
         unsafe {
             self.allocator.Reset().map_err(|e| {

@@ -2,8 +2,8 @@ use std::collections::{HashMap, VecDeque};
 
 use tacita::draw::TextureId;
 use windows::Win32::Graphics::Direct3D12::{
-    ID3D12CommandAllocator, ID3D12CommandList, ID3D12DescriptorHeap, ID3D12GraphicsCommandList,
-    ID3D12Resource, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_CPU_DESCRIPTOR_HANDLE,
+    ID3D12CommandAllocator, ID3D12DescriptorHeap, ID3D12GraphicsCommandList, ID3D12Resource,
+    D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_CPU_DESCRIPTOR_HANDLE,
     D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_DESCRIPTOR_HEAP_DESC,
     D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
     D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
@@ -43,7 +43,7 @@ pub(crate) struct UploadContext<'a> {
 impl UploadContext<'_> {
     fn retire_resource(&mut self, resource: ID3D12Resource) {
         self.retired.push_back(Retired {
-            fence: self.sync.last_signaled_value(),
+            fence: self.sync.retirement_fence(),
             kind: RetiredKind::Resource(resource),
         });
     }
@@ -54,14 +54,14 @@ impl UploadContext<'_> {
         list: ID3D12GraphicsCommandList,
     ) {
         self.retired.push_back(Retired {
-            fence: self.sync.last_signaled_value(),
+            fence: self.sync.retirement_fence(),
             kind: RetiredKind::CommandRecording(allocator, list),
         });
     }
 
     fn retire_texture_slot(&mut self, resource: ID3D12Resource, slot: u32) {
         self.retired.push_back(Retired {
-            fence: self.sync.last_signaled_value(),
+            fence: self.sync.retirement_fence(),
             kind: RetiredKind::TextureSlot(resource, slot),
         });
     }
@@ -443,11 +443,8 @@ fn upload_texture(
         );
         list.Close()
             .map_err(|e| BackendError::CommandRecording("command list close", e))?;
-        let command_list: ID3D12CommandList = list.clone().into();
-        ctx.queue.ExecuteCommandLists(&[Some(command_list)]);
     }
-    let value = ctx.sync.signal(ctx.queue)?;
-    debug_assert_eq!(value, ctx.sync.last_signaled_value());
+    ctx.sync.submit(ctx.queue, list.clone().into())?;
     ctx.retire_resource(staging.buffer);
     ctx.retire_recording(allocator, list);
     Ok(Texture {

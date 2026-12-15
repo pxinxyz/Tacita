@@ -330,7 +330,7 @@ impl Renderer {
                     bytes as usize,
                 )
             };
-            self.queue.write_buffer(&self.instance_buffer, 0, upload);
+            self.frame.write_buffer(&self.instance_buffer, 0, upload);
         }
         Ok(())
     }

@@ -702,3 +702,44 @@ fn procedural_glow_matches_at_equal_logical_sample_positions() {
     assert!(pixel(&native, 14, 6)[0].abs_diff(80) <= 1);
     assert_eq!(pixel(&native, 19, 6)[0], 0);
 }
+
+#[test]
+fn batched_frames_preserve_draw_order_and_flush_successful_prefixes() {
+    let Harness {
+        mut backend,
+        queue,
+        target,
+    } = Harness::new();
+    let id = TextureId(128);
+    let (mut vertices, indices, commands) = full_quad(id);
+    for v in &mut vertices {
+        v.col = [255; 4];
+    }
+    let draw = DrawData {
+        vertices: &vertices,
+        indices: &indices,
+        commands: &commands,
+        effects: &[],
+    };
+    for frame in 0..5u8 {
+        let before = backend.sync().last_signaled_value();
+        backend.record_frame(|_| Ok(())).unwrap();
+        let result = backend.record_frame(|backend| {
+            for pass in 0..4u8 {
+                backend.add_host_texture(id, &[frame, pass, 231, 255], 1, 1)?;
+                backend.record_frame(|backend| {
+                    backend.render(&draw, target.resource(), target.rtv(), [64.; 2])
+                })?;
+                assert_eq!(backend.sync().last_signaled_value(), before);
+            }
+            if frame == 2 {
+                backend.add_host_texture(id, &[], 1, 1)?;
+            }
+            Ok(())
+        });
+        assert_eq!(result.is_err(), frame == 2);
+        assert_eq!(backend.sync().last_signaled_value(), before + 1);
+        let data = target.readback(&queue, backend.sync_mut()).unwrap();
+        assert_eq!(pixel(&data, 32, 32), [frame, 3, 231, 255]);
+    }
+}
