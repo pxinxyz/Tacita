@@ -84,6 +84,12 @@ pub(crate) struct TextureSet {
 }
 
 impl TextureSet {
+    pub(crate) fn remove(&mut self, id: TextureId) -> Option<(ID3D12Resource, u32)> {
+        self.host
+            .remove(&id.0)
+            .map(|t| (t._texture.resource, t.slot))
+    }
+
     pub(crate) fn resource_for(&self, id: TextureId) -> Option<&ID3D12Resource> {
         if id.0 < 2 {
             Some(&self.atlas.resource)

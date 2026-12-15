@@ -433,6 +433,10 @@ impl D3d12Backend {
             .map_err(|e| e.with_device_reason(&self.device))
     }
 
+    pub fn remove_texture(&mut self, id: TextureId) -> Result<bool, BackendError> {
+        self.pipeline.remove_texture(&self.sync, id)
+    }
+
     pub fn add_gpu_texture(
         &mut self,
         id: TextureId,

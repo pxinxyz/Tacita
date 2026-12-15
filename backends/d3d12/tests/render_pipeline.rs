@@ -976,6 +976,16 @@ fn gpu_capture_blur_and_threshold_bloom_reuse_targets_and_preserve_identity() {
         )
         .unwrap();
         let out = processor.process(&mut backend, source, &identity).unwrap();
+        assert!(backend.remove_texture(source).unwrap());
+        assert!(backend.remove_texture(out).unwrap());
+        assert_eq!(
+            capture.capture(&mut backend, &scene_resource).unwrap(),
+            source
+        );
+        assert_eq!(
+            processor.process(&mut backend, source, &identity).unwrap(),
+            out
+        );
         let packet = FilterPacket::new([64, 64], out, ImageFilter::default()).unwrap();
         let draw = packet.draw_data();
         assert_eq!(

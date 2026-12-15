@@ -378,6 +378,26 @@ impl Pipeline {
         Ok(())
     }
 
+    pub(crate) fn remove_texture(
+        &mut self,
+        sync: &FrameSync,
+        id: TextureId,
+    ) -> Result<bool, BackendError> {
+        if id == TextureId::FONT || id == TextureId::WHITE {
+            return Err(BackendError::ReservedTextureId(id.0));
+        }
+        self.sweep_retirements(sync)?;
+        let Some((resource, slot)) = self.textures.remove(id) else {
+            return Ok(false);
+        };
+        self.texture_alpha.retain(|(key, _)| *key != id);
+        self.retired.push_back(Retired {
+            fence: sync.last_signaled_value(),
+            kind: RetiredKind::TextureSlot(resource, slot),
+        });
+        Ok(true)
+    }
+
     pub(crate) fn aliases(&self, id: TextureId, target: &ID3D12Resource) -> bool {
         self.textures.resource_for(id) == Some(target)
     }

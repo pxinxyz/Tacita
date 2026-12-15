@@ -158,10 +158,12 @@ impl BackdropCapture {
             .is_none_or(|t| t.size != size || t.format != desc.Format)
         {
             let target = Target::new(&backend.device, size, desc.Format, false)?;
-            backend.add_gpu_texture(self.id, &target.resource)?;
             self.target = Some(target);
         }
         if let Some(target) = &self.target {
+            if !backend.pipeline.aliases(self.id, &target.resource) {
+                backend.add_gpu_texture(self.id, &target.resource)?;
+            }
             backend
                 .pipeline
                 .capture(&mut backend.sync, source, &target.resource)
@@ -208,13 +210,15 @@ impl PostProcessor {
                     DXGI_FORMAT_R8G8B8A8_UNORM,
                     false,
                 )?;
-                backend.add_gpu_texture(self.ids[i], &target.resource)?;
                 self.targets[i] = Some(target);
             }
             let packet = plan
                 .packet(i, source, &self.ids)
                 .map_err(|e| BackendError::InvalidTextureData(format!("{e:?}")))?;
             if let Some(target) = &self.targets[i] {
+                if !backend.pipeline.aliases(self.ids[i], &target.resource) {
+                    backend.add_gpu_texture(self.ids[i], &target.resource)?;
+                }
                 let previous_alpha = backend.alpha_mode();
                 backend.set_alpha_mode(crate::AlphaMode::Straight);
                 let result = backend.pipeline.render(

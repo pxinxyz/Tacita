@@ -279,6 +279,36 @@ fn reregistering_an_id_replaces_the_texture() {
 }
 
 #[test]
+fn removal_unregisters_host_and_gpu_textures_without_waiting() {
+    let (mut backend, queue, target) = setup();
+    for id in [TextureId::FONT, TextureId::WHITE] {
+        assert!(matches!(
+            backend.remove_texture(id),
+            Err(BackendError::ReservedTextureId(_))
+        ));
+    }
+    let id = TextureId(42);
+    assert!(!backend.remove_texture(id).unwrap());
+    backend.add_host_texture(id, &[255; 4], 1, 1).unwrap();
+    backend
+        .set_texture_alpha_mode(id, tacita_d3d12::AlphaMode::Premultiplied)
+        .unwrap();
+    let last = backend.sync().last_signaled_value();
+    assert!(backend.remove_texture(id).unwrap());
+    assert_eq!(last, backend.sync().last_signaled_value());
+    assert!(backend
+        .set_texture_alpha_mode(id, tacita_d3d12::AlphaMode::Straight)
+        .is_err());
+    assert!(!backend.remove_texture(id).unwrap());
+    backend.add_gpu_texture(id, target.resource()).unwrap();
+    assert!(backend.remove_texture(id).unwrap());
+    assert_eq!(backend.full_idle_wait_count(), 0);
+    backend.sync_mut().signal_and_wait(&queue).unwrap();
+    assert!(!backend.remove_texture(id).unwrap());
+    assert_eq!(backend.retirement_queue_len(), 0);
+}
+
+#[test]
 fn descriptor_heap_exhaustion_rejects_ids_past_capacity() {
     let (mut backend, queue, target) = setup();
     let texel = [255u8, 0, 0, 255];
