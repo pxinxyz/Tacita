@@ -136,8 +136,12 @@ The [C++ smoke program](ffi/tests/smoke.cpp) shows context creation, control dec
 | [`ffi`](ffi) | Exposes the C interface. |
 | [`backends/d3d11`](backends/d3d11) | Renders draw data through D3D11. |
 | [`backends/d3d12`](backends/d3d12) | Renders draw data through D3D12. |
+| [`backends/wgpu`](backends/wgpu) | Renders to a window surface or an offscreen target. |
 | [`backends/shaders`](backends/shaders) | Defines shared HLSL and WGSL shaders. |
 | [`adapters/win32`](adapters/win32) | Translates Win32 messages into input. |
+| [`adapters/winit`](adapters/winit) | Translates winit events and provides the optional wgpu surface adapter. |
+| [`hosts/win32`](hosts/win32) | Owns a Win32 window, frame loop, D3D11 device and swap chain. |
+| [`validation/renderers`](validation/renderers) | Compares D3D11, D3D12 and wgpu output and measures offscreen frame times. |
 | [`host`](host) | Provides clipboard, accessibility, and file watching services. |
 | [`demo`](demo) | Runs the wgpu demo. |
 | [`fuzz`](fuzz) | Tests parsers and input with generated data. |
@@ -155,6 +159,17 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
 
 The native renderer tests draw into offscreen textures.
+On Windows, [the shared renderer tests](validation/renderers/tests/parity.rs) compare animated frames from 100% to 200% display scale and exercise device recreation.
+Run the timing test separately on an idle machine.
+
+```sh
+cargo test --locked --release -p tacita-renderer-tests frame_time_percentiles -- --ignored --test-threads=1 --nocapture
+```
+
+The timing test reports p50, p95 and p99 over 180 samples after 20 warmup frames.
+It includes texture updates, drawing, synchronization and readback at 96 × 72 pixels.
+Window presentation, VSync and the gallery frame cap are outside the measurement.
+
 The [D3D11 image tests](backends/d3d11/tests/visual_regression.rs) compare captures at four display scales.
 The [allocation tests](core/tests/zero_alloc.rs) check selected frame sequences after warmup.
 
@@ -178,7 +193,7 @@ Initialization, new glyphs, and storage growth can allocate memory.
 Allocation tests cover specific frame sequences after warmup.
 
 The native renderers require Windows.
-The demo contains the wgpu renderer.
+The demo uses `tacita-wgpu` with the `wgpu` feature of `tacita-winit`.
 The SVG parser supports a limited set of monochrome shapes.
 
 The docking system supports left, right, and floating panels.

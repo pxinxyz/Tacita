@@ -1814,6 +1814,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tacita-renderer-tests"
+version = "0.1.0"
+dependencies = [
+ "pollster",
+ "tacita",
+ "tacita-d3d11",
+ "tacita-d3d12",
+ "tacita-wgpu",
+ "windows",
+]
+
+[[package]]
 name = "tacita-sdk"
 version = "0.1.0"
 dependencies = [

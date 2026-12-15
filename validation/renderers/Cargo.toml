@@ -1,0 +1,13 @@
+[package]
+name = "tacita-renderer-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[target.'cfg(windows)'.dev-dependencies]
+tacita = { path = "../../core" }
+tacita-d3d11 = { path = "../../backends/d3d11" }
+tacita-d3d12 = { path = "../../backends/d3d12" }
+tacita-wgpu = { path = "../../backends/wgpu" }
+pollster = "0.4"
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi"] }
