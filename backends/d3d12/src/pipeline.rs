@@ -142,6 +142,39 @@ impl UploadRing {
     }
 }
 
+const MAX_IDLE_RECORDINGS: usize = 32;
+
+#[derive(Default)]
+pub(crate) struct TransferPool {
+    recordings: Vec<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)>,
+}
+
+impl TransferPool {
+    pub(crate) fn acquire(
+        &mut self,
+        device: &Device,
+    ) -> Result<(ID3D12CommandAllocator, ID3D12GraphicsCommandList), BackendError> {
+        if let Some((allocator, list)) = self.recordings.pop() {
+            unsafe {
+                allocator
+                    .Reset()
+                    .map_err(|e| BackendError::CommandRecording("transfer allocator reset", e))?;
+                list.Reset(&allocator, None)
+                    .map_err(|e| BackendError::CommandRecording("transfer list reset", e))?;
+            }
+            return Ok((allocator, list));
+        }
+        let allocator: ID3D12CommandAllocator =
+            unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) }
+                .map_err(BackendError::CommandAllocatorCreation)?;
+        let list = unsafe {
+            device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)
+        }
+        .map_err(BackendError::CommandListCreation)?;
+        Ok((allocator, list))
+    }
+}
+
 pub(crate) struct Retired {
     pub(crate) fence: u64,
     pub(crate) kind: RetiredKind,
@@ -217,6 +250,7 @@ pub(crate) struct Pipeline {
     draw_fence: u64,
     pass: usize,
     retired: std::collections::VecDeque<Retired>,
+    transfers: TransferPool,
     full_idle_waits: u64,
     free_rings: Vec<UploadRing>,
     minimum_ring: u64,
@@ -248,11 +282,13 @@ impl Pipeline {
         let shaders = tacita_shaders::BUILTIN;
         let rasters = Vec::new();
         let mut retired = std::collections::VecDeque::new();
+        let mut transfers = TransferPool::default();
         let textures = {
             let mut ctx = UploadContext {
                 device,
                 queue,
                 sync,
+                transfers: &mut transfers,
                 retired: &mut retired,
             };
             TextureSet::new(&mut ctx, srv_capacity)?
@@ -280,6 +316,7 @@ impl Pipeline {
             draw_fence: 0,
             pass: 0,
             retired,
+            transfers,
             full_idle_waits: 0,
             free_rings: Vec::new(),
             minimum_ring: RING_INITIAL_CAPACITY,
@@ -333,6 +370,7 @@ impl Pipeline {
             device: &self.device,
             queue: &self.queue,
             sync,
+            transfers: &mut self.transfers,
             retired: &mut self.retired,
         };
         self.textures.upload_atlas(&mut ctx, pixels, width, height)
@@ -369,6 +407,7 @@ impl Pipeline {
             device: &self.device,
             queue: &self.queue,
             sync,
+            transfers: &mut self.transfers,
             retired: &mut self.retired,
         };
         self.textures
@@ -418,6 +457,7 @@ impl Pipeline {
             device: &self.device,
             queue: &self.queue,
             sync,
+            transfers: &mut self.transfers,
             retired: &mut self.retired,
         };
         self.textures.add_gpu_texture(&mut ctx, id, resource)?;
@@ -438,16 +478,7 @@ impl Pipeline {
             ));
         }
         self.sweep_retirements(sync)?;
-        let allocator: ID3D12CommandAllocator = unsafe {
-            self.device
-                .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
-        }
-        .map_err(BackendError::CommandAllocatorCreation)?;
-        let list: ID3D12GraphicsCommandList = unsafe {
-            self.device
-                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)
-        }
-        .map_err(BackendError::CommandListCreation)?;
+        let (allocator, list) = self.transfers.acquire(&self.device)?;
         crate::record_transition_barrier(
             &list,
             source,
@@ -503,8 +534,14 @@ impl Pipeline {
             .is_some_and(|entry| entry.fence <= completed)
         {
             if let Some(entry) = self.retired.pop_front() {
-                if let RetiredKind::TextureSlot(_, slot) = entry.kind {
-                    self.textures.return_slot(slot);
+                match entry.kind {
+                    RetiredKind::TextureSlot(_, slot) => self.textures.return_slot(slot),
+                    RetiredKind::CommandRecording(allocator, list)
+                        if self.transfers.recordings.len() < MAX_IDLE_RECORDINGS =>
+                    {
+                        self.transfers.recordings.push((allocator, list))
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1227,4 +1264,44 @@ fn index_bytes(indices: &[u32]) -> &[u8] {
             std::mem::size_of_val(indices),
         )
     }
+}
+
+#[cfg(test)]
+#[test]
+fn transfer_recordings_are_shared_only_after_completion() {
+    let (mut backend, device, queue) = crate::D3d12Backend::create_device().unwrap();
+    let source = crate::OffscreenTarget::new(&device, 4, 4).unwrap();
+    source.clear(&queue, backend.sync_mut(), [0.; 4]).unwrap();
+    let mut capture = crate::BackdropCapture::new(TextureId(3)).unwrap();
+    let last = |backend: &crate::D3d12Backend| {
+        backend
+            .pipeline
+            .retired
+            .iter()
+            .rev()
+            .find_map(|r| match &r.kind {
+                RetiredKind::CommandRecording(a, l) => Some((a.clone(), l.clone())),
+                _ => None,
+            })
+            .unwrap()
+    };
+    backend
+        .add_host_texture(TextureId(2), &[255; 4], 1, 1)
+        .unwrap();
+    let uploaded = last(&backend);
+    backend.sync_mut().signal_and_wait(&queue).unwrap();
+    backend
+        .record_frame(|b| {
+            capture.capture(b, source.resource())?;
+            assert_eq!(last(b), uploaded);
+            b.add_host_texture(TextureId(2), &[0; 4], 1, 1)?;
+            let other = last(b);
+            assert_ne!(other.0, uploaded.0);
+            assert_ne!(other.1, uploaded.1);
+            Ok(())
+        })
+        .unwrap();
+    backend.sync_mut().signal_and_wait(&queue).unwrap();
+    backend.pipeline.sweep_retirements(&backend.sync).unwrap();
+    assert!(backend.pipeline.transfers.recordings.contains(&uploaded));
 }
