@@ -1042,6 +1042,77 @@ fn gpu_capture_blur_and_threshold_bloom_reuse_targets_and_preserve_identity() {
 }
 
 #[test]
+fn managed_capture_and_filter_passes_preserve_dark_colours_across_mode_switches() {
+    use tacita::effects::{Blur, FilterPacket, FilterPlan, ImageFilter};
+    use tacita_d3d12::{BackdropCapture, ColorMode, PostProcessor, RenderTexture};
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+    let (mut backend, linear, queue) = setup();
+    let srgb =
+        OffscreenTarget::new_with_format(backend.device(), W, H, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)
+            .unwrap();
+    let mut capture = BackdropCapture::new(TextureId(50)).unwrap();
+    let mut filters = PostProcessor::new(TextureId(100)).unwrap();
+    let plan = FilterPlan::blur(
+        [W, H],
+        Blur {
+            radius: 3.,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    push_quad(
+        &mut vertices,
+        &mut indices,
+        [0.; 2],
+        [W as f32, H as f32],
+        [0.; 2],
+        [6, 128, 212, 255],
+    );
+    let commands = [DrawCmd {
+        elem_count: 6,
+        clip_rect: full_clip(),
+        texture: TextureId::WHITE,
+        effects: 0,
+    }];
+    let draw = DrawData {
+        vertices: &vertices,
+        indices: &indices,
+        commands: &commands,
+        effects: &[],
+    };
+    for (mode, target) in [
+        (ColorMode::Legacy, &linear),
+        (ColorMode::Srgb, &srgb),
+        (ColorMode::Legacy, &linear),
+    ] {
+        backend.set_color_mode(mode);
+        let scene = RenderTexture::new(&mut backend, TextureId(40), [W, H]).unwrap();
+        scene.render(&mut backend, &draw, [0.; 4]).unwrap();
+        let packet = FilterPacket::new([W, H], scene.id(), ImageFilter::default()).unwrap();
+        let original = render_on(&mut backend, target, &queue, &packet.draw_data());
+        let source = capture.capture(&mut backend, target.resource()).unwrap();
+        let out = filters.process(&mut backend, source, &plan).unwrap();
+        let filtered = FilterPacket::new([W, H], out, ImageFilter::default()).unwrap();
+        let result = render_on(&mut backend, target, &queue, &filtered.draw_data());
+        assert_eq!(backend.color_mode(), mode);
+        let expected = if mode == ColorMode::Srgb {
+            [212, 128, 6, 255]
+        } else {
+            [6, 128, 212, 255]
+        };
+        for frame in [&original, &result] {
+            let color = px(frame, 32, 32);
+            assert!(
+                color.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1),
+                "{mode:?}: {color:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn sampleable_render_target_applies_managed_color_and_rejects_feedback() {
     let (mut backend, target, queue) = setup();
     let render_texture = tacita_d3d12::RenderTexture::new_encoded(

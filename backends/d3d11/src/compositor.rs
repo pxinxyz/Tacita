@@ -95,11 +95,14 @@ impl BackdropCapture {
             || desc.MipLevels != 1
             || !matches!(
                 desc.Format,
-                DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM
+                DXGI_FORMAT_R8G8B8A8_UNORM
+                    | DXGI_FORMAT_B8G8R8A8_UNORM
+                    | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+                    | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
             )
         {
             return Err(BackendError::InvalidTextureData(
-                "capture requires single-sample RGBA8/BGRA8 UNORM".into(),
+                "capture requires single-sample RGBA8/BGRA8 UNORM or sRGB".into(),
             ));
         }
         let owner = unsafe { source.GetDevice() }.map_err(BackendError::TextureCreation)?;
@@ -160,9 +163,13 @@ impl PostProcessor {
                 "filter source dimensions/ID do not match the plan".into(),
             ));
         }
+        let format = rgba8(backend.color_mode());
         for (i, step) in plan.steps().iter().enumerate() {
-            if self.targets[i].as_ref().is_none_or(|t| t.size != step.size) {
-                let target = Target::new(&backend.device, step.size, DXGI_FORMAT_R8G8B8A8_UNORM)?;
+            if self.targets[i]
+                .as_ref()
+                .is_none_or(|t| t.size != step.size || t.format != format)
+            {
+                let target = Target::new(&backend.device, step.size, format)?;
                 backend.add_gpu_texture(self.ids[i], &target.texture)?;
                 self.targets[i] = Some(target);
             }
@@ -176,10 +183,8 @@ impl PostProcessor {
                         .PSSetShaderResources(0, Some(&[None, None, None, None, None]));
                 }
                 let previous_scale = backend.scale_factor;
-                let previous_mode = backend.color_mode;
                 let previous_alpha = backend.alpha_mode();
                 backend.scale_factor = 1.;
-                backend.color_mode = crate::ColorMode::Legacy;
                 backend.set_alpha_mode(crate::AlphaMode::Straight);
                 let result = backend.render(
                     &packet.draw_data(),
@@ -187,7 +192,6 @@ impl PostProcessor {
                     [step.size[0] as f32, step.size[1] as f32],
                 );
                 backend.scale_factor = previous_scale;
-                backend.color_mode = previous_mode;
                 backend.set_alpha_mode(previous_alpha);
                 result?;
                 backend.set_texture_alpha_mode(self.ids[i], crate::AlphaMode::Straight)?;
@@ -300,6 +304,13 @@ impl Stencil {
     }
 }
 
+fn rgba8(mode: crate::ColorMode) -> DXGI_FORMAT {
+    match mode {
+        crate::ColorMode::Srgb => DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+        crate::ColorMode::Legacy => DXGI_FORMAT_R8G8B8A8_UNORM,
+    }
+}
+
 pub struct RenderTexture {
     id: TextureId,
     target: Target,
@@ -311,7 +322,7 @@ impl RenderTexture {
         id: TextureId,
         size: [u32; 2],
     ) -> Result<Self, BackendError> {
-        Self::new_encoded(backend, id, size, crate::ColorMode::Legacy)
+        Self::new_encoded(backend, id, size, backend.color_mode())
     }
     pub fn new_encoded(
         backend: &mut D3d11Backend,
@@ -341,11 +352,7 @@ impl RenderTexture {
                 "invalid render target dimensions".into(),
             ));
         }
-        let format = if mode == crate::ColorMode::Srgb {
-            DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
-        } else {
-            DXGI_FORMAT_R8G8B8A8_UNORM
-        };
+        let format = rgba8(mode);
         if samples > 1
             && (unsafe {
                 backend

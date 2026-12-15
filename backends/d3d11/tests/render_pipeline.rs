@@ -931,6 +931,62 @@ fn gpu_capture_blur_and_threshold_bloom_reuse_targets_and_preserve_identity() {
 }
 
 #[test]
+fn postprocessing_preserves_colour_mode_when_reusing_targets() {
+    use tacita::effects::{Blur, FilterPacket, FilterPlan, ImageFilter};
+    use tacita_d3d11::{BackdropCapture, ColorMode, PostProcessor, RenderTexture};
+    let (mut backend, _, context, target) = setup();
+    let mut capture = BackdropCapture::new(TextureId(50)).unwrap();
+    let mut filters = PostProcessor::new(TextureId(100)).unwrap();
+    let plan = FilterPlan::blur(
+        [W, H],
+        Blur {
+            radius: 3.,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    push_quad(
+        &mut vertices,
+        &mut indices,
+        [0.; 2],
+        [W as f32, H as f32],
+        [0.; 2],
+        [128, 128, 128, 255],
+    );
+    let commands = [DrawCmd {
+        elem_count: 6,
+        clip_rect: full_clip(),
+        texture: TextureId::WHITE,
+        effects: 0,
+    }];
+    let draw = DrawData {
+        vertices: &vertices,
+        indices: &indices,
+        commands: &commands,
+        effects: &[],
+    };
+    for (mode, expected) in [
+        (ColorMode::Legacy, 128),
+        (ColorMode::Srgb, 55),
+        (ColorMode::Legacy, 128),
+    ] {
+        backend.set_color_mode(mode);
+        let scene = RenderTexture::new(&mut backend, TextureId(40), [W, H]).unwrap();
+        scene.render(&mut backend, &draw, [0.; 4]).unwrap();
+        let source = capture.capture(&mut backend, scene.texture()).unwrap();
+        let out = filters.process(&mut backend, source, &plan).unwrap();
+        assert_eq!(backend.color_mode(), mode);
+        backend.set_color_mode(ColorMode::Legacy);
+        let packet = FilterPacket::new([W, H], out, ImageFilter::default()).unwrap();
+        let result = render_on(&mut backend, &context, &target, &packet.draw_data());
+        let color = px(&result, 32, 32);
+        assert!(color[0].abs_diff(expected) <= 1, "{mode:?}: {color:?}");
+    }
+}
+
+#[test]
 fn sampleable_render_target_applies_managed_color_and_rejects_feedback() {
     let (mut backend, _device, context, target) = setup();
     let render_texture = tacita_d3d11::RenderTexture::new_encoded(

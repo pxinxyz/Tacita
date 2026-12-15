@@ -128,19 +128,34 @@ impl BackdropCapture {
         backend: &mut D3d12Backend,
         source: &ID3D12Resource,
     ) -> Result<TextureId, BackendError> {
+        let view =
+            crate::TargetFormat::infer(unsafe { source.GetDesc() }.Format, backend.color_mode());
+        self.capture_with_format(backend, source, view)
+    }
+
+    pub fn capture_with_format(
+        &mut self,
+        backend: &mut D3d12Backend,
+        source: &ID3D12Resource,
+        view: DXGI_FORMAT,
+    ) -> Result<TextureId, BackendError> {
         let desc = unsafe { source.GetDesc() };
+        crate::TargetFormat::resolve(desc.Format, view, backend.color_mode())?;
         if desc.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET.0 == 0
             || desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
             || desc.SampleDesc.Count != 1
             || desc.DepthOrArraySize != 1
             || desc.MipLevels != 1
             || !matches!(
-                desc.Format,
-                DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM
+                view,
+                DXGI_FORMAT_R8G8B8A8_UNORM
+                    | DXGI_FORMAT_B8G8R8A8_UNORM
+                    | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+                    | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
             )
         {
             return Err(BackendError::InvalidTextureData(
-                "capture requires single-sample RGBA8/BGRA8 UNORM".into(),
+                "capture requires single-sample RGBA8/BGRA8 UNORM or sRGB".into(),
             ));
         }
         let mut owner: Option<Device> = None;
@@ -155,9 +170,9 @@ impl BackdropCapture {
         if self
             .target
             .as_ref()
-            .is_none_or(|t| t.size != size || t.format != desc.Format)
+            .is_none_or(|t| t.size != size || t.format != view)
         {
-            let target = Target::new(&backend.device, size, desc.Format, false)?;
+            let target = Target::new(&backend.device, size, view, false)?;
             self.target = Some(target);
         }
         if let Some(target) = &self.target {
@@ -202,14 +217,13 @@ impl PostProcessor {
                 "filter source dimensions/ID do not match the plan".into(),
             ));
         }
+        let target_format = crate::TargetFormat::rgba8(backend.color_mode());
         for (i, step) in plan.steps().iter().enumerate() {
-            if self.targets[i].as_ref().is_none_or(|t| t.size != step.size) {
-                let target = Target::new(
-                    &backend.device,
-                    step.size,
-                    DXGI_FORMAT_R8G8B8A8_UNORM,
-                    false,
-                )?;
+            if self.targets[i]
+                .as_ref()
+                .is_none_or(|t| t.size != step.size || t.format != target_format.view)
+            {
+                let target = Target::new(&backend.device, step.size, target_format.view, false)?;
                 self.targets[i] = Some(target);
             }
             let packet = plan
@@ -228,6 +242,7 @@ impl PostProcessor {
                     [step.size[0] as f32, step.size[1] as f32],
                     crate::pipeline::RenderOptions {
                         sampled: Some(&target.resource),
+                        target_format,
                         ..Default::default()
                     },
                 );
@@ -251,7 +266,7 @@ impl RenderTexture {
         id: TextureId,
         size: [u32; 2],
     ) -> Result<Self, BackendError> {
-        Self::new_encoded(backend, id, size, crate::ColorMode::Legacy)
+        Self::new_encoded(backend, id, size, backend.color_mode())
     }
     pub fn new_encoded(
         backend: &mut D3d12Backend,
