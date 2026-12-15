@@ -573,6 +573,7 @@ impl Context {
             };
         }
         self.hover_top_window = self.front_window_at(self.input.mouse_pos);
+        self.overlay.raster_scale = self.font.raster_scale();
         self.overlay.clear();
         if self.input.viewport_size != [0.0, 0.0] {
             self.overlay.push_clip_rect([
@@ -591,6 +592,7 @@ impl Context {
             self.draw_toast(index);
         }
         for window in &mut self.windows {
+            window.draw_list.raster_scale = self.font.raster_scale();
             window.draw_list.clear();
             window.draw_list.push_clip_rect(window.rect());
         }
@@ -850,7 +852,9 @@ impl Context {
             return index;
         }
         let index = self.windows.len();
-        self.windows.push(Window::new(title, self.created_windows));
+        let mut window = Window::new(title, self.created_windows);
+        window.draw_list.raster_scale = self.font.raster_scale();
+        self.windows.push(window);
         self.created_windows += 1;
         index
     }

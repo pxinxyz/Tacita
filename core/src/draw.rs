@@ -47,6 +47,7 @@ const UNBOUNDED_CLIP_RECT: [f32; 4] = [
 ];
 
 pub(crate) struct DrawList {
+    pub(crate) raster_scale: f32,
     pub(crate) path_scratch: crate::paths::PathScratch,
     effects: Vec<crate::effects::DrawEffects>,
     current_effects: crate::effects::DrawEffects,
@@ -140,6 +141,7 @@ impl DrawList {
 
     pub(crate) fn new() -> Self {
         Self {
+            raster_scale: 1.,
             path_scratch: Default::default(),
             effects: Vec::new(),
             current_effects: Default::default(),
@@ -289,12 +291,16 @@ impl DrawList {
         self.add_rect_fringe_ring([min[0], min[1], max[0], max[1]], false, col);
     }
 
+    fn fringe(&self) -> f32 {
+        FRINGE_WIDTH / self.raster_scale
+    }
+
     fn add_rect_fringe_ring(&mut self, rect: [f32; 4], inside: bool, col: [u8; 4]) {
         let [x0, y0, x1, y1] = rect;
         let f = if inside {
-            FRINGE_WIDTH.min((x1 - x0) * 0.5).min((y1 - y0) * 0.5)
+            self.fringe().min((x1 - x0) * 0.5).min((y1 - y0) * 0.5)
         } else {
-            FRINGE_WIDTH
+            self.fringe()
         };
         let offset = if inside { f } else { -f };
         let edge = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
@@ -485,7 +491,7 @@ impl DrawList {
                 [p1[0] + perp[0], p1[1] + perp[1]],
                 [p0[0] + perp[0], p0[1] + perp[1]],
             ];
-            let f = FRINGE_WIDTH;
+            let f = self.fringe();
             let fade_edge = [
                 [
                     edge[0][0] - (n[0] + t[0]) * f,
@@ -535,8 +541,8 @@ impl DrawList {
         self.add_fringe_quad(
             p0,
             p1,
-            [p1[0] + n1[0] * FRINGE_WIDTH, p1[1] + n1[1] * FRINGE_WIDTH],
-            [p0[0] + n0[0] * FRINGE_WIDTH, p0[1] + n0[1] * FRINGE_WIDTH],
+            [p1[0] + n1[0] * self.fringe(), p1[1] + n1[1] * self.fringe()],
+            [p0[0] + n0[0] * self.fringe(), p0[1] + n0[1] * self.fringe()],
             col,
         );
     }
@@ -615,7 +621,7 @@ impl DrawList {
         if radius <= 0.0 {
             return;
         }
-        let n = circle_segment_count(radius);
+        let n = circle_segment_count(radius * self.raster_scale);
         let base = self.vertices.len() as u32;
         self.vertices.push(DrawVert {
             pos: center,
@@ -759,7 +765,7 @@ impl DrawList {
         let outer = radius + thickness / 2.0;
         let inner = radius - thickness / 2.0;
         let base = self.vertices.len() as u32;
-        let full_count = circle_segment_count(outer);
+        let full_count = circle_segment_count(outer * self.raster_scale);
         if span >= core::f32::consts::TAU {
             let n = full_count;
             for i in 0..n {
@@ -832,7 +838,7 @@ impl DrawList {
         let [start_cap, end_cap] = caps;
         let (s0, c0) = sin_cos_approx(a0);
         let (s1, c1) = sin_cos_approx(a1);
-        let f = FRINGE_WIDTH;
+        let f = self.fringe();
         let (outer0, outer1) = (
             [center[0] + outer * c0, center[1] + outer * s0],
             [center[0] + outer * c1, center[1] + outer * s1],
@@ -886,12 +892,12 @@ impl DrawList {
         let inner_pos = [center[0] + inner * c, center[1] + inner * s];
         let direction = if start { -1.0 } else { 1.0 };
         let fade_outer = [
-            outer_pos[0] + (radial[0] + direction * tangent[0]) * FRINGE_WIDTH,
-            outer_pos[1] + (radial[1] + direction * tangent[1]) * FRINGE_WIDTH,
+            outer_pos[0] + (radial[0] + direction * tangent[0]) * self.fringe(),
+            outer_pos[1] + (radial[1] + direction * tangent[1]) * self.fringe(),
         ];
         let fade_inner = [
-            inner_pos[0] + (-radial[0] + direction * tangent[0]) * FRINGE_WIDTH,
-            inner_pos[1] + (-radial[1] + direction * tangent[1]) * FRINGE_WIDTH,
+            inner_pos[0] + (-radial[0] + direction * tangent[0]) * self.fringe(),
+            inner_pos[1] + (-radial[1] + direction * tangent[1]) * self.fringe(),
         ];
         if start {
             self.add_fringe_quad(outer_pos, inner_pos, fade_inner, fade_outer, col);
@@ -1407,6 +1413,17 @@ mod tests {
         assert_eq!(list.vertices.len(), 4);
         for (v, e) in list.vertices.iter().zip(expected.iter()) {
             assert_pos_near(v.pos, *e);
+        }
+    }
+
+    #[test]
+    fn fringe_tracks_physical_pixel_width() {
+        let mut list = DrawList::new();
+        for scale in [0.75, 1., 1.25, 1.5, 2., 3.] {
+            list.clear();
+            list.raster_scale = scale;
+            list.add_fringe_strip([0., 0.], [20., 0.], [0., 1.], [0., 1.], [255; 4]);
+            assert!((list.vertices[3].pos[1] * scale - FRINGE_WIDTH).abs() < 1e-5);
         }
     }
 
