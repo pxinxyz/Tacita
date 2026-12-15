@@ -19,7 +19,15 @@ fn resize_recreate_and_present() {
     }
     host.frame(&mut ctx, panel).unwrap();
     assert_ne!(before.physical_size, host.metrics().unwrap().physical_size);
+    host.frame_at_scale(&mut ctx, 0.75, |ctx, backend, generation| {
+        assert_eq!(ctx.font().raster_scale(), 0.75);
+        assert_eq!(backend.scale_factor(), 0.75);
+        panel(ctx, backend, generation);
+    })
+    .unwrap();
+    assert!(host.frame_at_scale(&mut ctx, f32::NAN, panel).is_err());
     host.recreate_device().unwrap();
     assert_eq!(host.generation(), 2);
     host.frame(&mut ctx, panel).unwrap();
+    assert_eq!(ctx.font().raster_scale(), host.metrics().unwrap().scale);
 }

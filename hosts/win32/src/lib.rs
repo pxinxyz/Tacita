@@ -324,7 +324,28 @@ impl Host {
         ctx: &mut Context,
         declare: impl FnOnce(&mut Context, &mut D3d11Backend, u64),
     ) -> HostResult<()> {
-        let metrics = self.metrics()?;
+        self.frame_with_metrics(ctx, self.metrics()?, declare)
+    }
+
+    pub fn frame_at_scale(
+        &mut self,
+        ctx: &mut Context,
+        scale: f32,
+        declare: impl FnOnce(&mut Context, &mut D3d11Backend, u64),
+    ) -> HostResult<()> {
+        let metrics = DisplayMetrics {
+            scale,
+            ..self.metrics()?
+        };
+        self.frame_with_metrics(ctx, metrics, declare)
+    }
+
+    fn frame_with_metrics(
+        &mut self,
+        ctx: &mut Context,
+        metrics: DisplayMetrics,
+        declare: impl FnOnce(&mut Context, &mut D3d11Backend, u64),
+    ) -> HostResult<()> {
         if metrics.physical_size.contains(&0) {
             return Ok(());
         }
