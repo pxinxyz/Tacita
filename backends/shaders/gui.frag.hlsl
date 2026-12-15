@@ -89,7 +89,92 @@ float3 shapeDistance(float2 pos) {
 float covered(float distance, float aa) {
     return sdfLight.w > 0.5 ? saturate(0.5 - distance / aa) : (distance <= 0 ? 1 : 0);
 }
+float strokeBand(float d, float width, float aa) {
+    return saturate(0.5+(width*0.5-d)/aa)-saturate(0.5+(-width*0.5-d)/aa);
+}
+float2 curvePoint(float2 a, float2 b, float2 c, float2 d, float t) {
+    return ((a*t+b)*t+c)*t+d;
+}
+float primitiveCoverage(float2 pos, float aa) {
+    float4 r = sdfRect;
+    float4 q = sdfRadii;
+    float mode = sdfParameters.x;
+    float width = sdfParameters.y;
+    float2 p = pos-r.xy;
+    if (mode < 6.5) {
+        float2 axis = r.zw-r.xy;
+        float len = max(length(axis),0.000001);
+        float2 v = axis/len;
+        float along = dot(p,v);
+        float across = dot(p,float2(-v.y,v.x));
+        return strokeBand(across,width,aa)*strokeBand(along-len*0.5,len,aa);
+    }
+    if (mode < 7.5) {
+        float dist = length(p);
+        float alpha = saturate(0.5+(r.z-dist)/aa);
+        if (r.w>0.0) {alpha -= saturate(0.5+(r.w-dist)/aa);}
+        if (width>0.5) {
+            float u = dot(p,float2(-q.y,q.x));
+            float v = dot(p,float2(q.w,-q.z));
+            float edge = min(u,v);
+            if (width>1.5) {edge=max(u,v);}
+            alpha *= saturate(0.5+edge/aa);
+        }
+        return alpha;
+    }
+    float2 d = r.xy-pos;
+    float2 c = 3.0*(r.zw-r.xy);
+    float2 b = 3.0*(q.xy-r.zw)-c;
+    float2 a = q.zw-r.xy-b-c;
+    float best = dot(d,d);
+    float t = 0.0;
+    float2 prev = d;
+    [loop] for (int i=1; i<=16; i++) {
+        float2 next = curvePoint(a,b,c,d,float(i)/16.0);
+        float2 chord = next-prev;
+        float fraction = saturate(-dot(prev,chord)/max(dot(chord,chord),0.0000001));
+        float candidate = (float(i-1)+fraction)/16.0;
+        float2 delta = curvePoint(a,b,c,d,candidate);
+        float dist2 = dot(delta,delta);
+        if (dist2<best) {best=dist2; t=candidate;}
+        prev=next;
+    }
+    [loop] for (int j=0; j<5; j++) {
+        float2 v = curvePoint(a,b,c,d,t);
+        float2 tangent = (3.0*a*t+2.0*b)*t+c;
+        float denom = dot(tangent,tangent)+dot(v,6.0*a*t+2.0*b);
+        if (denom>0.0000001) {
+            float candidate = saturate(t-dot(v,tangent)/denom);
+            float2 delta = curvePoint(a,b,c,d,candidate);
+            if (dot(delta,delta)<=best) {best=dot(delta,delta); t=candidate;}
+        }
+    }
+    float cap = sdfParameters.z;
+    if (cap<1.5) {
+        float2 axis = c;
+        float2 offset = p;
+        if (t>0.5) {axis=3.0*(q.xy-q.zw); offset=pos-q.zw;}
+        if (dot(axis,axis)<0.0000001) {
+            axis=q.xy-r.xy;
+            if (t>0.5) {axis=r.zw-q.zw;}
+        }
+        if (dot(axis,axis)<0.0000001) {
+            axis=q.zw-r.xy;
+            if (t>0.5) {axis=-axis;}
+        }
+        float2 dir = axis/max(length(axis),0.000001);
+        float along = dot(offset,dir);
+        float capExtra = 0.0;
+        if (cap>0.5) {capExtra=width*0.5;}
+        if (t==0.0 || t==1.0 || (abs(along)<aa && length(offset)<width*0.5+aa)) {
+            float across = dot(offset,float2(-dir.y,dir.x));
+            return strokeBand(across,width,aa)*saturate(0.5+(along+capExtra)/aa);
+        }
+    }
+    return strokeBand(sqrt(best),width,aa);
+}
 float shapeCoverage(float2 pos) {
+    if (sdfParameters.x>5.5) return primitiveCoverage(pos,max(length(ddx(pos)),0.000001));
     float mode = sdfParameters.x;
     if (mode < 0.5) return 1;
     float3 distanceNormal = shapeDistance(pos);

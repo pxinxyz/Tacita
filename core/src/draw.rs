@@ -48,6 +48,7 @@ const UNBOUNDED_CLIP_RECT: [f32; 4] = [
 
 pub(crate) struct DrawList {
     pub(crate) raster_scale: f32,
+    pub(crate) analytic_coverage: bool,
     pub(crate) path_scratch: crate::paths::PathScratch,
     effects: Vec<crate::effects::DrawEffects>,
     current_effects: crate::effects::DrawEffects,
@@ -142,6 +143,7 @@ impl DrawList {
     pub(crate) fn new() -> Self {
         Self {
             raster_scale: 1.,
+            analytic_coverage: false,
             path_scratch: Default::default(),
             effects: Vec::new(),
             current_effects: Default::default(),
@@ -289,6 +291,92 @@ impl DrawList {
 
     pub(crate) fn add_filled_rect_fringe(&mut self, min: [f32; 2], max: [f32; 2], col: [u8; 4]) {
         self.add_rect_fringe_ring([min[0], min[1], max[0], max[1]], false, col);
+    }
+
+    pub(crate) fn add_analytic(
+        &mut self,
+        points: [[f32; 2]; 4],
+        parameters: [f32; 4],
+        padding: f32,
+        color: [u8; 4],
+    ) {
+        if !points
+            .iter()
+            .flatten()
+            .chain(parameters.iter())
+            .all(|v| v.is_finite())
+            || !padding.is_finite()
+        {
+            return;
+        }
+        let mut lo = points[0];
+        let mut hi = lo;
+        for p in points {
+            for axis in 0..2 {
+                lo[axis] = lo[axis].min(p[axis]);
+                hi[axis] = hi[axis].max(p[axis]);
+            }
+        }
+        let pad = padding + 1. / self.raster_scale;
+        let prev = self.effects_state();
+        let [[ax, ay], [bx, by], [cx, cy], [dx, dy]] = points;
+        let sdf = crate::effects::SdfShape {
+            rect: [ax, ay, bx, by],
+            radii: [cx, cy, dx, dy],
+            parameters,
+            light: [0., 0., 0., 1.],
+        };
+        self.set_effects(crate::effects::DrawEffects { sdf, ..prev });
+        self.add_filled_rect(lo.map(|v| v - pad), hi.map(|v| v + pad), color);
+        self.set_effects(prev);
+    }
+
+    pub(crate) fn analytic_arc(
+        &mut self,
+        center: [f32; 2],
+        radius: f32,
+        angles: [f32; 2],
+        thickness: f32,
+        color: [u8; 4],
+    ) {
+        let span = angles[1] - angles[0];
+        if radius <= 0. || span <= 0. || thickness <= 0. {
+            return;
+        }
+        let (s, c) = sin_cos_approx(angles[0]);
+        let (t, d) = sin_cos_approx(angles[1]);
+        let sector = if span >= core::f32::consts::TAU {
+            0.
+        } else if span > core::f32::consts::PI {
+            2.
+        } else {
+            1.
+        };
+        let outer = radius + thickness * 0.5;
+        let prev = self.effects_state();
+        let pad = outer + 1. / self.raster_scale;
+        let sdf = crate::effects::SdfShape {
+            rect: [
+                center[0],
+                center[1],
+                outer,
+                (radius - thickness * 0.5).max(0.),
+            ],
+            radii: [c, s, d, t],
+            parameters: [7., sector, 0., 0.],
+            light: [0., 0., 0., 1.],
+        };
+        if !sdf
+            .rect
+            .iter()
+            .chain(sdf.radii.iter())
+            .all(|v| v.is_finite())
+        {
+            return;
+        }
+        self.set_effects(crate::effects::DrawEffects { sdf, ..prev });
+        self.add_filled_rect(center.map(|v| v - pad), center.map(|v| v + pad), color);
+        self.set_effects(prev);
     }
 
     fn fringe(&self) -> f32 {

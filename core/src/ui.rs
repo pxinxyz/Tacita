@@ -3267,7 +3267,19 @@ impl Ui<'_> {
             return;
         }
         let aa = self.ctx.style.anti_aliasing;
-        routed_draw_list(self.ctx).add_thick_line_with_caps(p0, p1, col, thickness, aa);
+        let draw = routed_draw_list(self.ctx);
+        if aa && draw.analytic_coverage {
+            if p0 != p1 && thickness > 0. {
+                draw.add_analytic(
+                    [p0, p1, p0, p1],
+                    [6., thickness, 0., 0.],
+                    thickness * 0.5,
+                    col,
+                );
+            }
+            return;
+        }
+        draw.add_thick_line_with_caps(p0, p1, col, thickness, aa);
     }
 
     pub fn draw_rect_filled(&mut self, min: [f32; 2], max: [f32; 2], col: [u8; 4]) {
@@ -3336,7 +3348,18 @@ impl Ui<'_> {
         if aa && self.try_draw_mask_quad(crate::font::ShapeKey::disk(radius), center, col) {
             return;
         }
-        routed_draw_list(self.ctx).add_filled_circle(center, radius, col, aa);
+        let draw = routed_draw_list(self.ctx);
+        if aa && draw.analytic_coverage {
+            draw.analytic_arc(
+                center,
+                radius * 0.5,
+                [0., core::f32::consts::TAU],
+                radius,
+                col,
+            );
+            return;
+        }
+        draw.add_filled_circle(center, radius, col, aa);
     }
 
     pub fn draw_circle_outline(
@@ -3355,7 +3378,12 @@ impl Ui<'_> {
         {
             return;
         }
-        routed_draw_list(self.ctx).add_circle_outline(center, radius, col, thickness, aa);
+        let draw = routed_draw_list(self.ctx);
+        if aa && draw.analytic_coverage {
+            draw.analytic_arc(center, radius, [0., core::f32::consts::TAU], thickness, col);
+            return;
+        }
+        draw.add_circle_outline(center, radius, col, thickness, aa);
     }
 
     pub fn draw_arc(
@@ -3374,7 +3402,12 @@ impl Ui<'_> {
             return;
         }
         let aa = self.ctx.style.anti_aliasing;
-        routed_draw_list(self.ctx).add_arc(center, radius, start, end, col, thickness, aa);
+        let draw = routed_draw_list(self.ctx);
+        if aa && draw.analytic_coverage {
+            draw.analytic_arc(center, radius, [start, end], thickness, col);
+            return;
+        }
+        draw.add_arc(center, radius, start, end, col, thickness, aa);
     }
 
     pub fn draw_polygon_filled(&mut self, points: &[[f32; 2]], col: [u8; 4]) {
@@ -6222,6 +6255,7 @@ mod tests {
     #[test]
     fn aa_circle_fill_oversized_radius_falls_back_to_fringe() {
         let mut ctx = test_context();
+        ctx.set_analytic_coverage(false);
         ctx.style.anti_aliasing = true;
         ctx.new_frame(0.016);
         let (mut vstart, mut istart) = (0usize, 0usize);
@@ -6491,6 +6525,7 @@ mod tests {
     #[test]
     fn aa_circle_outline_oversized_falls_back_to_the_fringe_ring() {
         let mut ctx = test_context();
+        ctx.set_analytic_coverage(false);
         ctx.style.anti_aliasing = true;
         ctx.new_frame(0.016);
         let (mut vstart, mut istart) = (0usize, 0usize);
@@ -6675,8 +6710,38 @@ mod tests {
     }
 
     #[test]
+    fn analytic_primitives_restore_effects_and_bound_geometry() {
+        let mut ctx = test_context();
+        ctx.style.anti_aliasing = true;
+        ctx.new_frame(0.016);
+        ctx.ui().window("Canvas", ScrollFlags::NONE, |ui| {
+            ui.draw_line([0., 0.], [20., 7.], [255; 4], 0.4);
+            ui.draw_arc([100., 100.], 320., 0.1..=4.8, [255; 4], 0.7);
+            ui.draw_circle_filled([100., 100.], 300., [255; 4]);
+            ui.draw_quadratic_bezier(
+                [[0., 0.], [12., 48.], [40., 0.]],
+                Default::default(),
+                [255; 4],
+            )
+            .unwrap();
+            let draw = &ui.ctx.current_window_mut().draw_list;
+            let data = draw.as_draw_data();
+            let modes: alloc::vec::Vec<_> = data
+                .effects
+                .iter()
+                .map(|e| e.sdf.parameters[0] as u32)
+                .filter(|&m| m >= 6)
+                .collect();
+            assert_eq!(modes, [6, 7, 7, 8]);
+            assert_eq!(draw.effects_state().sdf.parameters[0], 0.);
+        });
+        ctx.render();
+    }
+
+    #[test]
     fn draw_arc_is_unaffected_by_the_mask_system() {
         let mut ctx = test_context();
+        ctx.set_analytic_coverage(false);
         ctx.style.anti_aliasing = true;
         ctx.new_frame(0.016);
         let (mut vstart, mut istart) = (0usize, 0usize);
@@ -6952,6 +7017,7 @@ mod tests {
 
     fn stroke_geometry_counts(aa: bool) -> (usize, usize) {
         let mut ctx = test_context();
+        ctx.set_analytic_coverage(false);
         ctx.style.anti_aliasing = aa;
         ctx.new_frame(0.016);
         {
@@ -6986,6 +7052,7 @@ mod tests {
         off.style.anti_aliasing = false;
         off.new_frame(0.016);
         let mut on = test_context();
+        on.set_analytic_coverage(false);
         on.style.anti_aliasing = true;
         on.new_frame(0.016);
         {
@@ -7080,6 +7147,7 @@ mod tests {
 
     fn fill_geometry_counts(aa: bool) -> (usize, usize) {
         let mut ctx = test_context();
+        ctx.set_analytic_coverage(false);
         ctx.style.anti_aliasing = aa;
         ctx.new_frame(0.016);
         {
@@ -7116,6 +7184,7 @@ mod tests {
         off.style.anti_aliasing = false;
         off.new_frame(0.016);
         let mut on = test_context();
+        on.set_analytic_coverage(false);
         on.style.anti_aliasing = true;
         on.new_frame(0.016);
         let draws = |ui: &mut super::Ui| {

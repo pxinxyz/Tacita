@@ -248,6 +248,7 @@ pub struct Context {
     pub(crate) dt: f32,
     created_windows: usize,
     pub(crate) frame_active: bool,
+    analytic_coverage: bool,
     draw_vertices: Vec<DrawVert>,
     draw_indices: Vec<u32>,
     draw_commands: Vec<DrawCmd>,
@@ -336,6 +337,7 @@ impl Context {
             dt: 0.0,
             created_windows: 0,
             frame_active: false,
+            analytic_coverage: true,
             draw_vertices: Vec::new(),
             draw_indices: Vec::new(),
             draw_commands: Vec::new(),
@@ -345,6 +347,11 @@ impl Context {
 
     pub fn font(&self) -> &Font {
         &self.font
+    }
+
+    pub fn set_analytic_coverage(&mut self, enabled: bool) {
+        assert!(!self.frame_active);
+        self.analytic_coverage = enabled;
     }
 
     pub fn text_raster_mode(&self) -> crate::font::TextRasterMode {
@@ -574,6 +581,7 @@ impl Context {
         }
         self.hover_top_window = self.front_window_at(self.input.mouse_pos);
         self.overlay.raster_scale = self.font.raster_scale();
+        self.overlay.analytic_coverage = self.analytic_coverage;
         self.overlay.clear();
         if self.input.viewport_size != [0.0, 0.0] {
             self.overlay.push_clip_rect([
@@ -593,6 +601,7 @@ impl Context {
         }
         for window in &mut self.windows {
             window.draw_list.raster_scale = self.font.raster_scale();
+            window.draw_list.analytic_coverage = self.analytic_coverage;
             window.draw_list.clear();
             window.draw_list.push_clip_rect(window.rect());
         }
@@ -854,6 +863,7 @@ impl Context {
         let index = self.windows.len();
         let mut window = Window::new(title, self.created_windows);
         window.draw_list.raster_scale = self.font.raster_scale();
+        window.draw_list.analytic_coverage = self.analytic_coverage;
         self.windows.push(window);
         self.created_windows += 1;
         index

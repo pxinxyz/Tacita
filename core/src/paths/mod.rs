@@ -217,6 +217,15 @@ impl DrawList {
             if scratch.points.len() < 2 || style.width == 0. || color[3] == 0 {
                 return Ok(());
             }
+            if raster.aa && draw.analytic_coverage && !closed {
+                draw.add_analytic(
+                    points,
+                    [8., style.width, style.cap as u32 as f32, 0.],
+                    style.width * 0.71,
+                    color,
+                );
+                return Ok(());
+            }
             stroke::prepare(scratch, closed, style, None, raster)?;
             stroke::emit(draw, scratch, color);
             Ok(())

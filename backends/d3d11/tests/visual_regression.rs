@@ -3,7 +3,6 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use tacita::context::{Context as GuiContext, DEFAULT_FONT_SIZE};
-use tacita::draw::{DrawCmd, DrawData, DrawVert};
 use tacita::font::Font;
 use tacita::input::InputState;
 use tacita::ScrollFlags;
@@ -128,44 +127,7 @@ fn render_scene(scale: f32) -> (u32, u32, Vec<u8>) {
         "the click sequence must open the nested tree"
     );
 
-    let vertices: Vec<DrawVert> = draw
-        .vertices
-        .iter()
-        .map(|vertex| DrawVert {
-            pos: [vertex.pos[0] * scale, vertex.pos[1] * scale],
-            ..*vertex
-        })
-        .collect();
-    let commands: Vec<DrawCmd> = draw
-        .commands
-        .iter()
-        .map(|command| DrawCmd {
-            clip_rect: command.clip_rect.map(|value| value * scale),
-            ..command.clone()
-        })
-        .collect();
-    let effects: Vec<_> = draw
-        .effects
-        .iter()
-        .copied()
-        .map(|mut effect| {
-            effect.gradient.rect = effect.gradient.rect.map(|value| value * scale);
-            effect.sdf.rect = effect.sdf.rect.map(|value| value * scale);
-            effect.sdf.radii = effect.sdf.radii.map(|value| value * scale);
-            effect.sdf.parameters[1] *= scale;
-            effect.sdf.parameters[3] *= scale;
-            for mask in &mut effect.masks.ops[..effect.masks.count as usize] {
-                mask.rect = mask.rect.map(|value| value * scale);
-            }
-            effect
-        })
-        .collect();
-    let physical = DrawData {
-        effects: &effects,
-        vertices: &vertices,
-        indices: draw.indices,
-        commands: &commands,
-    };
+    backend.set_scale_factor(scale).unwrap();
     target.clear(
         &d3dctx,
         [
@@ -176,13 +138,14 @@ fn render_scene(scale: f32) -> (u32, u32, Vec<u8>) {
         ],
     );
     backend
-        .render(&physical, target.rtv(), [width as f32, height as f32])
+        .render(&draw, target.rtv(), [width as f32, height as f32])
         .unwrap();
     (width, height, target.readback(&d3dctx).unwrap())
 }
 
 #[test]
 fn primitives_widgets_and_dpi_match_captures() {
+    let mut failures = Vec::new();
     for (name, scale) in [
         ("dpi100", 1.0),
         ("dpi125", 1.25),
@@ -213,10 +176,11 @@ fn primitives_widgets_and_dpi_match_captures() {
                 .join("../../target/visual-regressions")
                 .join(format!("{name}-actual.png"));
             write_png(&output, width, height, &actual);
-            panic!(
+            failures.push(format!(
                 "{name}: {changed} pixels differ (limit {limit}); actual capture: {}",
                 output.display()
-            );
+            ));
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

@@ -119,7 +119,92 @@ fn shape_distance(pos: vec2<f32>) -> vec3<f32> {
 fn covered(distance: f32, aa: f32) -> f32 {
     return select(select(0.0,1.0,distance<=0.0),clamp(0.5-distance/aa,0.0,1.0),effects.sdf_light.w>0.5);
 }
+fn strokeBand(d: f32, width: f32, aa: f32) -> f32 {
+    return saturate(0.5+(width*0.5-d)/aa)-saturate(0.5+(-width*0.5-d)/aa);
+}
+fn curvePoint(a: vec2<f32>, b: vec2<f32>, c: vec2<f32>, d: vec2<f32>, t: f32) -> vec2<f32> {
+    return ((a*t+b)*t+c)*t+d;
+}
+fn primitiveCoverage(pos: vec2<f32>, aa: f32) -> f32 {
+    let r = effects.sdf_rect;
+    let q = effects.sdf_radii;
+    let mode = effects.sdf_parameters.x;
+    let width = effects.sdf_parameters.y;
+    let p = pos-r.xy;
+    if (mode < 6.5) {
+        let axis = r.zw-r.xy;
+        let len = max(length(axis),0.000001);
+        let v = axis/len;
+        let along = dot(p,v);
+        let across = dot(p,vec2<f32>(-v.y,v.x));
+        return strokeBand(across,width,aa)*strokeBand(along-len*0.5,len,aa);
+    }
+    if (mode < 7.5) {
+        let dist = length(p);
+        var alpha = saturate(0.5+(r.z-dist)/aa);
+        if (r.w>0.0) {alpha -= saturate(0.5+(r.w-dist)/aa);}
+        if (width>0.5) {
+            let u = dot(p,vec2<f32>(-q.y,q.x));
+            let v = dot(p,vec2<f32>(q.w,-q.z));
+            var edge = min(u,v);
+            if (width>1.5) {edge=max(u,v);}
+            alpha *= saturate(0.5+edge/aa);
+        }
+        return alpha;
+    }
+    let d = r.xy-pos;
+    let c = 3.0*(r.zw-r.xy);
+    let b = 3.0*(q.xy-r.zw)-c;
+    let a = q.zw-r.xy-b-c;
+    var best = dot(d,d);
+    var t = 0.0;
+    var prev = d;
+    for (var i=1; i<=16; i++) {
+        let next = curvePoint(a,b,c,d,f32(i)/16.0);
+        let chord = next-prev;
+        let fraction = saturate(-dot(prev,chord)/max(dot(chord,chord),0.0000001));
+        let candidate = (f32(i-1)+fraction)/16.0;
+        let delta = curvePoint(a,b,c,d,candidate);
+        let dist2 = dot(delta,delta);
+        if (dist2<best) {best=dist2; t=candidate;}
+        prev=next;
+    }
+    for (var j=0; j<5; j++) {
+        let v = curvePoint(a,b,c,d,t);
+        let tangent = (3.0*a*t+2.0*b)*t+c;
+        let denom = dot(tangent,tangent)+dot(v,6.0*a*t+2.0*b);
+        if (denom>0.0000001) {
+            let candidate = saturate(t-dot(v,tangent)/denom);
+            let delta = curvePoint(a,b,c,d,candidate);
+            if (dot(delta,delta)<=best) {best=dot(delta,delta); t=candidate;}
+        }
+    }
+    let cap = effects.sdf_parameters.z;
+    if (cap<1.5) {
+        var axis = c;
+        var offset = p;
+        if (t>0.5) {axis=3.0*(q.xy-q.zw); offset=pos-q.zw;}
+        if (dot(axis,axis)<0.0000001) {
+            axis=q.xy-r.xy;
+            if (t>0.5) {axis=r.zw-q.zw;}
+        }
+        if (dot(axis,axis)<0.0000001) {
+            axis=q.zw-r.xy;
+            if (t>0.5) {axis=-axis;}
+        }
+        let dir = axis/max(length(axis),0.000001);
+        let along = dot(offset,dir);
+        var capExtra = 0.0;
+        if (cap>0.5) {capExtra=width*0.5;}
+        if (t==0.0 || t==1.0 || (abs(along)<aa && length(offset)<width*0.5+aa)) {
+            let across = dot(offset,vec2<f32>(-dir.y,dir.x));
+            return strokeBand(across,width,aa)*saturate(0.5+(along+capExtra)/aa);
+        }
+    }
+    return strokeBand(sqrt(best),width,aa);
+}
 fn shape_coverage(pos: vec2<f32>) -> f32 {
+    if (effects.sdf_parameters.x>5.5) {return primitiveCoverage(pos,max(length(dpdx(pos)),0.000001));}
     let mode = effects.sdf_parameters.x;
     if (mode < 0.5) { return 1.0; }
     let distance_normal = shape_distance(pos);
