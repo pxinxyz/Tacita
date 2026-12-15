@@ -436,3 +436,34 @@ fn configured_sample_count_is_validated_and_inherited() {
         assert_eq!(target.sample_count(), n);
     }
 }
+
+#[test]
+fn procedural_glow_matches_at_equal_logical_sample_positions() {
+    let mut h = Harness::new();
+    let (vertices, indices, mut commands) = full_quad(TextureId::WHITE);
+    commands[0].effects = 1;
+    let effects = [DrawEffects {
+        sdf: SdfShape {
+            rect: [3., 3., 10., 10.],
+            radii: [2.; 4],
+            parameters: [10., 0.5, 0., 8.],
+            light: [0., 0., 0., 1.],
+        },
+        ..Default::default()
+    }];
+    let draw = DrawData {
+        vertices: &vertices,
+        indices: &indices,
+        commands: &commands,
+        effects: &effects,
+    };
+    let native = h.render(&draw);
+    h.backend.set_scale_factor(3.).unwrap();
+    let dense = h.render(&draw);
+    for x in 9..20 {
+        assert!(pixel(&native, x, 6)[0].abs_diff(pixel(&dense, x * 3 + 1, 19)[0]) <= 1);
+    }
+    assert!(pixel(&native, 11, 6)[0] > pixel(&native, 14, 6)[0]);
+    assert!(pixel(&native, 14, 6)[0].abs_diff(80) <= 1);
+    assert_eq!(pixel(&native, 19, 6)[0], 0);
+}

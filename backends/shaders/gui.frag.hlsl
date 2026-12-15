@@ -33,7 +33,7 @@ float spread(float value, float mode) {
     float p = value - floor(value / 2) * 2;
     return p <= 1 ? p : 2 - p;
 }
-float4 paint(float2 pos) {
+float4 paintSample(float2 pos) {
     if (paintParameters.x < 0.5) return float4(1,1,1,1);
     float2 p = (pos - paintRect.xy) / (paintRect.zw - paintRect.xy) - paintGeometry.xy;
     float2 v = paintGeometry.zw;
@@ -50,6 +50,16 @@ float4 paint(float2 pos) {
         }
     }
     return guiLinearColor(stops[max(count-1,0)].color);
+}
+float4 paint(float2 pos) {
+    if (paintParameters.x < 0.5) return 1;
+    float2 x=ddx(pos)*0.25, y=ddy(pos)*0.25;
+    float4 total=0;
+    [loop] for (int i=0; i<4; ++i) {
+        float4 tap=paintSample(pos+((i&1)==0 ? -x : x)+((i&2)==0 ? -y : y));
+        total+=float4(tap.rgb*tap.a,tap.a);
+    }
+    return float4(total.rgb/max(total.a,0.000001),total.a*0.25);
 }
 float maskLinear(Texture2D tex, float2 uv) {
     uint w,h; tex.GetDimensions(w,h);
@@ -202,6 +212,12 @@ float primitiveCoverage(float2 pos, float aa) {
     return strokeBand(sqrt(best),width,aa);
 }
 float shapeCoverage(float2 pos) {
+    if (sdfParameters.x>9.5) {
+        float d=shapeDistance(pos).x-sdfParameters.y;
+        float halfPixel=length(ddx(pos))*0.5;
+        float width=max(sdfParameters.w,0.000001);
+        return 1-smoothstep(min(0,width*0.5-halfPixel),max(width,width*0.5+halfPixel),d);
+    }
     if (sdfParameters.x>5.5) return primitiveCoverage(pos,max(length(ddx(pos)),0.000001));
     float mode = sdfParameters.x;
     if (mode < 0.5) return 1;

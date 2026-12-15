@@ -1,5 +1,18 @@
 bool hasSurface(uint flag) {return ((uint)surfaceControl.x & flag)!=0;}
-float hashPixel(float2 p) {return frac(sin(dot(p,float2(127.1,311.7)))*43758.5453);}
+float hashPixel(float2 p) {
+    uint2 cell=asuint((int2)p);
+    uint v=cell.x*0x9e3779b9u+cell.y*0x85ebca6bu;
+    v=(v^(v>>16))*0x7feb352du;
+    v=(v^(v>>15))*0x846ca68bu;
+    return ((v^(v>>16))>>8)*(1.0/16777216.0);
+}
+float valueNoise(float2 p) {
+    float2 b=floor(p), f=frac(p);
+    f=f*f*(3-2*f);
+    float a=lerp(hashPixel(b),hashPixel(b+float2(1,0)),f.x);
+    float c=lerp(hashPixel(b+float2(0,1)),hashPixel(b+1),f.x);
+    return lerp(a,c,f.y);
+}
 float4 weighted(float4 c) {return float4(c.rgb*c.a,c.a);}
 float4 straight(float4 c) {return float4(c.rgb/max(c.a,0.000001),c.a);}
 float4 imageLinear(float2 uv) {
@@ -90,8 +103,13 @@ float4 surfaceColor(float4 input,float2 uv,float2 pos,float4 modulation) {
         c.rgb=lerp(dot(c.rgb,float3(0.2126,0.7152,0.0722)),c.rgb,surfaceGrade.z);
     }
     if (hasSurface(16)) c.rgb=lerp(c.rgb,dot(c.rgb,float3(0.2126,0.7152,0.0722)),surfaceGrade.w);
-    if (hasSurface(1)) c.rgb+=(hashPixel(floor(pos))-0.5)*surfaceNoise.x;
-    if (hasSurface(2)) c.rgb+=(hashPixel(physical+floor(t*24)*float2(17,29))-0.5)*surfaceNoise.y;
+    if (hasSurface(1)) c.rgb+=(valueNoise(pos)-0.5)*surfaceNoise.x;
+    if (hasSurface(2)) {
+        float frame=t*24, f=frac(frame);
+        float2 seed=physical+floor(frame)*float2(17,29);
+        float grain=lerp(hashPixel(seed),hashPixel(seed+float2(17,29)),f*f*(3-2*f));
+        c.rgb+=(grain-0.5)*surfaceNoise.y;
+    }
     if (hasSurface(4)) {
         uint2 pixel=(uint2)((int2)physical&7);float rank=(BLUE_NOISE[pixel.y*8+pixel.x]+0.5)/64;
         if (surfaceNoise.w<0.5) {

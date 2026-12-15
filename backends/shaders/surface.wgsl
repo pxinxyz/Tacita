@@ -1,6 +1,18 @@
 fn has_surface(flag: u32) -> bool { return (u32(effects.surface_control.x) & flag) != 0u; }
 fn hash_pixel(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p,vec2<f32>(127.1,311.7))) * 43758.5453);
+    let cell=bitcast<vec2<u32>>(vec2<i32>(p));
+    var v=cell.x*0x9e3779b9u+cell.y*0x85ebca6bu;
+    v=(v^(v>>16u))*0x7feb352du;
+    v=(v^(v>>15u))*0x846ca68bu;
+    return f32((v^(v>>16u))>>8u)*(1.0/16777216.0);
+}
+fn value_noise(p: vec2<f32>) -> f32 {
+    let b=floor(p);
+    let v=fract(p);
+    let f=v*v*(3.0-2.0*v);
+    let a=mix(hash_pixel(b),hash_pixel(b+vec2<f32>(1,0)),f.x);
+    let c=mix(hash_pixel(b+vec2<f32>(0,1)),hash_pixel(b+1.0),f.x);
+    return mix(a,c,f.y);
 }
 fn straight(c: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(c.rgb / max(c.a,0.000001),c.a);
@@ -102,8 +114,14 @@ fn surface_color(input:vec4<f32>,uv:vec2<f32>,pos:vec2<f32>,modulation:vec4<f32>
         c=vec4<f32>(mix(vec3<f32>(l),c.rgb,effects.surface_grade.z),c.a);
     }
     if (has_surface(16u)) {c=vec4<f32>(mix(c.rgb,vec3<f32>(dot(c.rgb,vec3<f32>(0.2126,0.7152,0.0722))),effects.surface_grade.w),c.a);}
-    if (has_surface(1u)) {c=vec4<f32>(c.rgb+(hash_pixel(floor(pos))-0.5)*effects.surface_noise.x,c.a);}
-    if (has_surface(2u)) {c=vec4<f32>(c.rgb+(hash_pixel(physical+floor(t*24.0)*vec2<f32>(17,29))-0.5)*effects.surface_noise.y,c.a);}
+    if (has_surface(1u)) {c=vec4<f32>(c.rgb+(value_noise(pos)-0.5)*effects.surface_noise.x,c.a);}
+    if (has_surface(2u)) {
+        let frame=t*24.0;
+        let f=fract(frame);
+        let seed=physical+floor(frame)*vec2<f32>(17,29);
+        let grain=mix(hash_pixel(seed),hash_pixel(seed+vec2<f32>(17,29)),f*f*(3.0-2.0*f));
+        c=vec4<f32>(c.rgb+(grain-0.5)*effects.surface_noise.y,c.a);
+    }
     if (has_surface(4u)) {
         let pixel=vec2<u32>(vec2<i32>(physical)&vec2<i32>(7));
         var rank=(f32(BLUE_NOISE[pixel.y*8u+pixel.x])+0.5)/64.0;

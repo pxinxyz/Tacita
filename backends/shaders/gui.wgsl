@@ -63,7 +63,7 @@ fn spread(value: f32, mode: f32) -> f32 {
     let p = value-floor(value/2.0)*2.0;
     return select(2.0-p,p,p<=1.0);
 }
-fn paint(pos: vec2<f32>) -> vec4<f32> {
+fn paint_sample(pos: vec2<f32>) -> vec4<f32> {
     if (effects.parameters.x < 0.5) { return vec4<f32>(1); }
     let p = (pos-effects.rect.xy)/(effects.rect.zw-effects.rect.xy)-effects.geometry.xy;
     let v = effects.geometry.zw;
@@ -80,6 +80,17 @@ fn paint(pos: vec2<f32>) -> vec4<f32> {
         }
     }
     return gui_linear_color(effects.stops[max(count,1u)-1u].color);
+}
+fn paint(pos: vec2<f32>) -> vec4<f32> {
+    if (effects.parameters.x<0.5) {return vec4<f32>(1);}
+    let x=dpdx(pos)*0.25;
+    let y=dpdy(pos)*0.25;
+    var total=vec4<f32>(0);
+    for (var i=0; i<4; i++) {
+        let tap=paint_sample(pos+select(-x,x,(i&1)!=0)+select(-y,y,(i&2)!=0));
+        total+=vec4<f32>(tap.rgb*tap.a,tap.a);
+    }
+    return vec4<f32>(total.rgb/max(total.a,0.000001),total.a*0.25);
 }
 fn mask_linear(tex: texture_2d<f32>,uv: vec2<f32>) -> f32 {
     let size=vec2<i32>(textureDimensions(tex));
@@ -232,6 +243,12 @@ fn primitiveCoverage(pos: vec2<f32>, aa: f32) -> f32 {
     return strokeBand(sqrt(best),width,aa);
 }
 fn shape_coverage(pos: vec2<f32>) -> f32 {
+    if (effects.sdf_parameters.x>9.5) {
+        let dist=shape_distance(pos).x-effects.sdf_parameters.y;
+        let half_pixel=length(dpdx(pos))*0.5;
+        let width=max(effects.sdf_parameters.w,0.000001);
+        return 1.0-smoothstep(min(0.0,width*0.5-half_pixel),max(width,width*0.5+half_pixel),dist);
+    }
     if (effects.sdf_parameters.x>5.5) {return primitiveCoverage(pos,max(length(dpdx(pos)),0.000001));}
     let mode = effects.sdf_parameters.x;
     if (mode < 0.5) { return 1.0; }

@@ -77,7 +77,24 @@ impl Ui<'_> {
             return Ok(());
         }
         let scale = self.ctx.font.raster_scale();
-        mesh::shadow(crate::widgets::draw_parts(self.ctx).1, shape, scale, shadow);
+        let draw = crate::widgets::draw_parts(self.ctx).1;
+        if !shadow.inset && draw.analytic_coverage && shadow.blur > 0. {
+            let shifted = shape.shifted(shadow.offset);
+            let prev = draw.effects_state();
+            let sdf = crate::effects::SdfShape {
+                rect: shifted.rect,
+                radii: shifted.radii,
+                parameters: [10., shadow.spread, 0., shadow.blur],
+                light: [0., 0., 0., 1.],
+            };
+            let [x, y, z, w] = shifted.rect;
+            let pad = shadow.spread + shadow.blur + 1. / scale;
+            draw.set_effects(crate::effects::DrawEffects { sdf, ..prev });
+            draw.add_filled_rect([x - pad, y - pad], [z + pad, w + pad], shadow.color);
+            draw.set_effects(prev);
+        } else {
+            mesh::shadow(draw, shape, scale, shadow);
+        }
         Ok(())
     }
     pub fn draw_glow(
