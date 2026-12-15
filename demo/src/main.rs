@@ -1,23 +1,17 @@
 #[path = "../../host/src/accessibility/mod.rs"]
 pub mod accessibility_host;
-mod capture;
 mod chrome;
 #[path = "../../host/src/clipboard.rs"]
 mod clipboard;
 mod cursor;
 mod data_showcase;
-mod effects_renderer;
-mod frame_watchdog;
 mod gallery;
-mod gpu_timing;
 mod host_services_showcase;
 mod input_state_showcase;
 mod inspector;
 mod layout_showcase;
 mod path_layout_showcase;
-mod postprocess;
 mod render_showcase;
-mod renderer;
 mod renderer_smoke;
 mod rendering_showcase;
 #[path = "../../host/src/shader_watch.rs"]
@@ -34,7 +28,7 @@ use std::time::{Duration, Instant};
 use chrome::ChromeMesh;
 use cursor::OrbitalCursor;
 use inspector::InspectionSnapshot;
-use renderer::Renderer;
+use tacita_wgpu::{frame_watchdog, postprocess, renderer, Overlay, Renderer};
 
 use tacita::animation::{pulse, Easing, MotionSettings};
 use tacita::animation::{GradientOptions, GradientStop, Keyframe, PlaybackMode, TimelineOptions};
@@ -42,7 +36,7 @@ use tacita::context::Context;
 use tacita::draw::TextureId;
 use tacita::font::{FontId, FontInfo, IconFont};
 use tacita::icon;
-use tacita::input::{InputState, Key, KeyBinding, KeyEvent};
+use tacita::input::{InputState, KeyBinding};
 use tacita::panels::{DockState, DockZone, SplitAxis};
 use tacita::style::Style;
 use tacita::text::{TextAlign, TextOptions, TextOverflow, TextSpan};
@@ -51,9 +45,8 @@ use tacita::ui::{Ui, ValidationState};
 use tacita::{ScrollFlags, ScrollbarSkin, ScrollbarTrackClick};
 
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
 const DEJAVU_SANS: &[u8] = include_bytes!("../../core/tests/assets/DejaVuSans.ttf");
@@ -1079,23 +1072,15 @@ struct App {
     applied_theme: usize,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
-    mouse_pos: [f32; 2],
-    mouse_pos_physical: [f64; 2],
     scale_factor: f32,
-    cursor_inside: bool,
     native_cursor_visible: Option<bool>,
     native_cursor_icon: Option<CursorIcon>,
+    input: tacita_winit::Input,
     ime_allowed: bool,
-    ime_active: bool,
-    ime_owner: Option<tacita::id::Id>,
-    ime_composing: bool,
     chrome: ChromeMesh,
     cursor: OrbitalCursor,
     inspector_was_enabled: bool,
     inspector_selected: Option<u64>,
-    mouse_down: [bool; 5],
-    wheel: f32,
-    keys: Vec<KeyEvent>,
     viewport_size: [f32; 2],
     runtime_fonts: Vec<(Vec<u8>, f32)>,
     last_frame: Instant,
@@ -1177,23 +1162,15 @@ impl App {
             state,
             window: None,
             renderer: None,
-            mouse_pos: [0.0; 2],
-            mouse_pos_physical: [0.0; 2],
             scale_factor: 1.0,
-            cursor_inside: false,
             native_cursor_visible: None,
             native_cursor_icon: None,
+            input: Default::default(),
             ime_allowed: false,
-            ime_active: false,
-            ime_owner: None,
-            ime_composing: false,
             chrome: ChromeMesh::new(),
             cursor: OrbitalCursor::new(),
             inspector_was_enabled: false,
             inspector_selected: None,
-            mouse_down: [false; 5],
-            wheel: 0.0,
-            keys: Vec::new(),
             viewport_size: [0.0; 2],
             runtime_fonts: Vec::new(),
             last_frame: Instant::now(),
@@ -1406,10 +1383,10 @@ impl App {
             self.state.render_preview.prepare(
                 renderer,
                 InputState {
-                    mouse_pos: self.mouse_pos,
-                    mouse_down: self.mouse_down,
-                    mouse_wheel: self.wheel,
-                    keys: &self.keys,
+                    mouse_pos: self.input.mouse_pos,
+                    mouse_down: self.input.mouse_down,
+                    mouse_wheel: self.input.wheel,
+                    keys: &self.input.keys,
                     viewport_size: self.viewport_size,
                 },
                 dt,
@@ -1422,15 +1399,8 @@ impl App {
         let render_stats = renderer.stats();
         let timing_supported = renderer.timing_supported();
         self.ctx.set_inspection_enabled(self.state.inspect);
-        self.ctx.set_input(InputState {
-            mouse_pos: self.mouse_pos,
-            mouse_down: self.mouse_down,
-            mouse_wheel: self.wheel,
-            keys: &self.keys,
-            viewport_size: self.viewport_size,
-        });
-        self.keys.clear();
-        self.wheel = 0.0;
+        self.ctx.set_input(self.input.state(self.viewport_size));
+        self.input.end_frame();
 
         gallery::prepare(&mut self.ctx, self.viewport_size);
         self.ctx.new_frame(dt);
@@ -1529,15 +1499,15 @@ impl App {
                     .append_inspection_selection(node.rect, self.viewport_size);
             }
         }
-        if self.cursor_inside
+        if self.input.cursor_inside
             && !self.state.host_services.native_cursor
             && !self.state.host_services.idle
         {
             self.cursor.rebuild(
-                self.mouse_pos,
+                self.input.mouse_pos,
                 dt,
                 self.time,
-                self.mouse_down[0],
+                self.input.mouse_down[0],
                 self.state.style.widget_bg_active,
             );
         } else {
@@ -1562,7 +1532,18 @@ impl App {
             }
         }
         renderer.set_vsync(self.state.vsync);
-        renderer.render(&draw, &self.chrome, &self.cursor, self.state.style.title_bg);
+        renderer.render_with_overlays(
+            &draw,
+            Overlay {
+                vertices: &self.chrome.vertices,
+                indices: &self.chrome.indices,
+            },
+            Overlay {
+                vertices: &self.cursor.vertices,
+                indices: &self.cursor.indices,
+            },
+            self.state.style.title_bg,
+        );
         self.watchdog.progress.mark(frame_watchdog::Stage::Idle);
         #[cfg(windows)]
         if let Some(bridge) = &mut self.screen_reader {
@@ -1580,7 +1561,7 @@ impl App {
             window.set_ime_allowed(allowed);
             self.ime_allowed = allowed;
         }
-        if self.ime_active {
+        if self.input.ime_active {
             if let Some(c) = caret {
                 window.set_ime_cursor_area(
                     winit::dpi::LogicalPosition::new(c.rect[0] as f64, c.rect[1] as f64),
@@ -1626,7 +1607,7 @@ impl App {
 
     fn sync_cursor_visibility(&mut self) {
         let Some(window) = &self.window else { return };
-        let visible = !self.cursor_inside
+        let visible = !self.input.cursor_inside
             || self.state.host_services.native_cursor
             || self.state.host_services.idle;
         if self.native_cursor_visible != Some(visible) {
@@ -1663,9 +1644,9 @@ impl App {
         let scale_changed = self.scale_factor != scale;
         self.scale_factor = scale;
         self.viewport_size = [size.width as f32 / scale, size.height as f32 / scale];
-        self.mouse_pos = [
-            self.mouse_pos_physical[0] as f32 / scale,
-            self.mouse_pos_physical[1] as f32 / scale,
+        self.input.mouse_pos = [
+            self.input.mouse_pos_physical[0] as f32 / scale,
+            self.input.mouse_pos_physical[1] as f32 / scale,
         ];
         if changed {
             warm_up_shapes(
@@ -1735,7 +1716,13 @@ impl ApplicationHandler for App {
         self.update_display_metrics(initial_size, initial_scale);
         let (pixels, w, h) = self.ctx.font().atlas_pixels();
         let generation = self.ctx.font().atlas_generation();
-        match pollster::block_on(Renderer::new(window.clone(), pixels, w, h, generation)) {
+        match pollster::block_on(Renderer::new(
+            Arc::new(tacita_winit::WindowSurface(window.clone())),
+            pixels,
+            w,
+            h,
+            generation,
+        )) {
             Ok(mut renderer) => {
                 eprintln!("[demo] renderer up: {w}x{h} atlas (generation {generation})");
                 self.last_atlas_generation = generation;
@@ -1808,6 +1795,7 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        self.input.handle(&event, &mut self.ctx, self.scale_factor);
         let wake = !matches!(&event, WindowEvent::RedrawRequested);
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -1830,180 +1818,9 @@ impl ApplicationHandler for App {
                     self.update_display_metrics(size, scale_factor as f32);
                 }
             }
-            WindowEvent::CursorMoved { position, .. } => {
-                self.mouse_pos_physical = [position.x, position.y];
-                self.mouse_pos = [
-                    position.x as f32 / self.scale_factor,
-                    position.y as f32 / self.scale_factor,
-                ];
-                self.cursor_inside = true;
-                self.sync_cursor_visibility();
-            }
-            WindowEvent::CursorEntered { .. } => {
-                self.cursor_inside = true;
-                self.sync_cursor_visibility();
-            }
-            WindowEvent::CursorLeft { .. } => {
-                self.cursor_inside = false;
-                self.sync_cursor_visibility();
-            }
-            WindowEvent::MouseInput { state, button, .. } => {
-                let index = match button {
-                    MouseButton::Left => Some(0),
-                    MouseButton::Right => Some(1),
-                    MouseButton::Middle => Some(2),
-                    MouseButton::Back => Some(3),
-                    MouseButton::Forward => Some(4),
-                    _ => None,
-                };
-                if let Some(i) = index {
-                    self.mouse_down[i] = state == ElementState::Pressed;
-                }
-            }
-            WindowEvent::MouseWheel { delta, .. } => {
-                self.wheel += match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y,
-                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 38.0,
-                };
-            }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if let PhysicalKey::Code(code) = event.physical_key {
-                    let key = match code {
-                        KeyCode::Backspace => Some(Key::Backspace),
-                        KeyCode::Delete => Some(Key::Delete),
-                        KeyCode::ArrowLeft => Some(Key::Left),
-                        KeyCode::ArrowUp => Some(Key::Up),
-                        KeyCode::ArrowRight => Some(Key::Right),
-                        KeyCode::ArrowDown => Some(Key::Down),
-                        KeyCode::Home => Some(Key::Home),
-                        KeyCode::End => Some(Key::End),
-                        KeyCode::Enter | KeyCode::NumpadEnter => Some(Key::Enter),
-                        KeyCode::Escape => Some(Key::Escape),
-                        KeyCode::Insert => Some(Key::Insert),
-                        KeyCode::KeyA => Some(Key::A),
-                        KeyCode::KeyB => Some(Key::B),
-                        KeyCode::KeyC => Some(Key::C),
-                        KeyCode::KeyD => Some(Key::D),
-                        KeyCode::KeyE => Some(Key::E),
-                        KeyCode::KeyF => Some(Key::F),
-                        KeyCode::KeyG => Some(Key::G),
-                        KeyCode::KeyH => Some(Key::H),
-                        KeyCode::KeyI => Some(Key::I),
-                        KeyCode::KeyJ => Some(Key::J),
-                        KeyCode::KeyK => Some(Key::K),
-                        KeyCode::KeyL => Some(Key::L),
-                        KeyCode::KeyM => Some(Key::M),
-                        KeyCode::KeyN => Some(Key::N),
-                        KeyCode::KeyO => Some(Key::O),
-                        KeyCode::KeyP => Some(Key::P),
-                        KeyCode::KeyQ => Some(Key::Q),
-                        KeyCode::KeyR => Some(Key::R),
-                        KeyCode::KeyS => Some(Key::S),
-                        KeyCode::KeyT => Some(Key::T),
-                        KeyCode::KeyU => Some(Key::U),
-                        KeyCode::KeyV => Some(Key::V),
-                        KeyCode::KeyW => Some(Key::W),
-                        KeyCode::KeyX => Some(Key::X),
-                        KeyCode::KeyY => Some(Key::Y),
-                        KeyCode::KeyZ => Some(Key::Z),
-                        KeyCode::Digit0 => Some(Key::Num0),
-                        KeyCode::Digit1 => Some(Key::Num1),
-                        KeyCode::Digit2 => Some(Key::Num2),
-                        KeyCode::Digit3 => Some(Key::Num3),
-                        KeyCode::Digit4 => Some(Key::Num4),
-                        KeyCode::Digit5 => Some(Key::Num5),
-                        KeyCode::Digit6 => Some(Key::Num6),
-                        KeyCode::Digit7 => Some(Key::Num7),
-                        KeyCode::Digit8 => Some(Key::Num8),
-                        KeyCode::Digit9 => Some(Key::Num9),
-                        KeyCode::F1 => Some(Key::F1),
-                        KeyCode::F2 => Some(Key::F2),
-                        KeyCode::F3 => Some(Key::F3),
-                        KeyCode::F4 => Some(Key::F4),
-                        KeyCode::F5 => Some(Key::F5),
-                        KeyCode::F6 => Some(Key::F6),
-                        KeyCode::F7 => Some(Key::F7),
-                        KeyCode::F8 => Some(Key::F8),
-                        KeyCode::F9 => Some(Key::F9),
-                        KeyCode::F10 => Some(Key::F10),
-                        KeyCode::F11 => Some(Key::F11),
-                        KeyCode::F12 => Some(Key::F12),
-                        KeyCode::Space => Some(Key::Space),
-                        KeyCode::Tab => Some(Key::Tab),
-                        KeyCode::ShiftLeft | KeyCode::ShiftRight => Some(Key::Shift),
-                        KeyCode::ControlLeft | KeyCode::ControlRight => Some(Key::Ctrl),
-                        KeyCode::AltLeft | KeyCode::AltRight => Some(Key::Alt),
-                        _ => None,
-                    };
-                    if let Some(key) = key {
-                        self.keys.push(match event.state {
-                            ElementState::Pressed => KeyEvent::Press(key),
-                            ElementState::Released => KeyEvent::Release(key),
-                        });
-                    }
-                }
-                if event.state == ElementState::Pressed && !self.ime_composing {
-                    if let Some(text) = &event.text {
-                        self.keys.extend(text.chars().map(KeyEvent::Char));
-                    }
-                }
-            }
-            WindowEvent::Ime(event) => {
-                use tacita::editing::TextEventKind;
-                use winit::event::Ime;
-                match event {
-                    Ime::Enabled => self.ime_active = true,
-                    Ime::Preedit(text, cursor) => {
-                        if self.ime_owner.is_none() || !self.ime_composing && !text.is_empty() {
-                            self.ime_owner = self.ctx.text_caret().map(|c| c.owner);
-                        }
-                        self.ime_composing = !text.is_empty();
-                        if let Some(owner) = self.ime_owner {
-                            let (a, b) = cursor.unwrap_or((text.len(), text.len()));
-                            if let Err(error) = self.ctx.submit_text_event(
-                                owner,
-                                if text.is_empty() {
-                                    TextEventKind::Cancel
-                                } else if cursor.is_none() {
-                                    TextEventKind::PreeditHidden
-                                } else {
-                                    TextEventKind::Preedit
-                                },
-                                &text,
-                                a..b,
-                            ) {
-                                eprintln!("[demo] preedit rejected: {error:?}");
-                            }
-                        }
-                    }
-                    Ime::Commit(text) => {
-                        let owner = self
-                            .ime_owner
-                            .take()
-                            .or_else(|| self.ctx.text_caret().map(|c| c.owner));
-                        self.ime_composing = false;
-                        if let Some(owner) = owner {
-                            if let Err(error) = self.ctx.submit_text_event(
-                                owner,
-                                TextEventKind::Commit,
-                                &text,
-                                0..0,
-                            ) {
-                                eprintln!("[demo] IME commit rejected: {error:?}");
-                            }
-                        }
-                    }
-                    Ime::Disabled => {
-                        self.ime_active = false;
-                        self.ime_composing = false;
-                        if let Some(owner) = self.ime_owner.take() {
-                            let _ =
-                                self.ctx
-                                    .submit_text_event(owner, TextEventKind::Cancel, "", 0..0);
-                        }
-                    }
-                }
-            }
+            WindowEvent::CursorMoved { .. }
+            | WindowEvent::CursorEntered { .. }
+            | WindowEvent::CursorLeft { .. } => self.sync_cursor_visibility(),
             WindowEvent::RedrawRequested => {
                 self.frame();
                 if self.capture_output.is_some() && self.frame_count > 90 {
@@ -2246,7 +2063,7 @@ mod dpi_tests {
         ctx.add_font(DEJAVU_SANS, 18.0).unwrap();
         let mut app = App::new(ctx, presets);
         app.runtime_fonts.push((DEJAVU_SANS.to_vec(), 18.0));
-        app.mouse_pos_physical = [150.0, 90.0];
+        app.input.mouse_pos_physical = [150.0, 90.0];
         let face_count = app.ctx.font().face_count();
         let fallback_face = app.state.text_editing.fallback_face;
         let fallback_chain = app.ctx.font_fallback_chain(fallback_face).unwrap().to_vec();
@@ -2258,7 +2075,7 @@ mod dpi_tests {
 
         app.update_display_metrics(winit::dpi::PhysicalSize::new(1500, 900), 1.5);
         assert_eq!(app.viewport_size, [1000.0, 600.0]);
-        assert_eq!(app.mouse_pos, [100.0, 60.0]);
+        assert_eq!(app.input.mouse_pos, [100.0, 60.0]);
         assert_eq!(app.ctx.font().raster_scale(), 1.5);
         assert_eq!(app.ctx.font().face_count(), face_count);
         assert_eq!(

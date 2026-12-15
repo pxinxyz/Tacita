@@ -16,6 +16,7 @@ tacita = { path = "../core" }
 # Pinned at scaffold time (2026-07-21). Exact resolved versions (see Cargo.lock):
 #   winit 0.30.13, wgpu 30.0.0, pollster 0.4.0
 winit = "0.30"
-wgpu = "30"
+tacita-wgpu = { path = "../backends/wgpu" }
+tacita-winit = { path = "../adapters/winit", features = ["wgpu"] }
 pollster = "0.4"
 png = "0.17"

@@ -5,15 +5,26 @@ mod renderer_options;
 use renderer_options::RasterBundle;
 
 use tacita::draw::{DrawData, DrawVert, TextureId};
-use winit::window::Window;
 
-use crate::chrome::ChromeMesh;
-use crate::cursor::OrbitalCursor;
+pub trait SurfaceSource {
+    fn surface(
+        &self,
+        instance: &wgpu::Instance,
+    ) -> Result<wgpu::Surface<'static>, wgpu::CreateSurfaceError>;
+    fn metrics(&self) -> tacita::display::DisplayMetrics;
+    fn pre_present_notify(&self) {}
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct Overlay<'a> {
+    pub vertices: &'a [DrawVert],
+    pub indices: &'a [u32],
+}
 
 const SHADER: &str = concat!(
-    include_str!("../../backends/shaders/blue_noise.wgsl"),
-    include_str!("../../backends/shaders/gui.wgsl"),
-    include_str!("../../backends/shaders/surface.wgsl")
+    include_str!("../../shaders/blue_noise.wgsl"),
+    include_str!("../../shaders/gui.wgsl"),
+    include_str!("../../shaders/surface.wgsl")
 );
 
 const VERTEX_SIZE: u64 = core::mem::size_of::<DrawVert>() as u64;
@@ -113,8 +124,8 @@ pub struct Renderer {
     instance_buffer: wgpu::Buffer,
     instance_capacity: u64,
     instance: wgpu::Instance,
-    window: Arc<Window>,
-    surface: wgpu::Surface<'static>,
+    window: Option<Arc<dyn SurfaceSource>>,
+    surface: Option<wgpu::Surface<'static>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -152,21 +163,58 @@ impl Renderer {
         self.frame_progress = progress;
     }
     pub async fn new(
-        window: Arc<Window>,
+        window: Arc<dyn SurfaceSource>,
         pixels: &[u8],
         w: u32,
         h: u32,
         generation: u64,
     ) -> Result<Renderer, String> {
+        let metrics = window.metrics();
+        Self::initialize(Some(window), metrics, pixels, w, h, generation).await
+    }
+
+    pub async fn headless() -> Result<Self, String> {
+        Self::initialize(
+            None,
+            tacita::display::DisplayMetrics {
+                physical_size: [1, 1],
+                scale: 1.,
+            },
+            &[255],
+            1,
+            1,
+            u64::MAX,
+        )
+        .await
+    }
+
+    async fn initialize(
+        window: Option<Arc<dyn SurfaceSource>>,
+        metrics: tacita::display::DisplayMetrics,
+        pixels: &[u8],
+        w: u32,
+        h: u32,
+        generation: u64,
+    ) -> Result<Self, String> {
+        if w == 0
+            || h == 0
+            || pixels.len() != w as usize * h as usize
+            || !metrics.scale.is_finite()
+            || metrics.scale <= 0.
+        {
+            return Err("invalid atlas or display metrics".into());
+        }
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let surface = instance
-            .create_surface(window.clone())
+        let surface = window
+            .as_ref()
+            .map(|w| w.surface(&instance))
+            .transpose()
             .map_err(|e| format!("failed to create surface: {e}"))?;
 
         let adapter = match instance
             .request_adapter(&wgpu::RequestAdapterOptions {
-                compatible_surface: Some(&surface),
+                compatible_surface: surface.as_ref(),
                 ..Default::default()
             })
             .await
@@ -176,7 +224,7 @@ impl Renderer {
                 eprintln!("[demo] default adapter request failed ({e}); retrying with force_fallback_adapter");
                 instance
                     .request_adapter(&wgpu::RequestAdapterOptions {
-                        compatible_surface: Some(&surface),
+                        compatible_surface: surface.as_ref(),
                         force_fallback_adapter: true,
                         ..Default::default()
                     })
@@ -202,27 +250,37 @@ impl Renderer {
             .await
             .map_err(|e| format!("failed to create device: {e}"))?;
 
-        let size = window.inner_size();
-        let caps = surface.get_capabilities(&adapter);
-        let format = *caps
-            .formats
-            .iter()
-            .find(|f| !f.is_srgb())
-            .unwrap_or(&caps.formats[0]);
+        let size = metrics.physical_size;
+        let (format, usage) = if let Some(target) = &surface {
+            let caps = target.get_capabilities(&adapter);
+            let format = caps
+                .formats
+                .iter()
+                .find(|f| !f.is_srgb())
+                .or_else(|| caps.formats.first())
+                .ok_or("no supported surface formats")?;
+            (*format, caps.usages)
+        } else {
+            (
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureUsages::COPY_SRC,
+            )
+        };
         eprintln!("[demo] surface format: {format:?}");
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | (caps.usages & wgpu::TextureUsages::COPY_SRC),
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | (usage & wgpu::TextureUsages::COPY_SRC),
             format,
             color_space: wgpu::SurfaceColorSpace::Auto,
-            width: size.width.max(1),
-            height: size.height.max(1),
+            width: size[0].max(1),
+            height: size[1].max(1),
             present_mode: wgpu::PresentMode::AutoVsync,
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
-        surface.configure(&device, &config);
+        if let Some(target) = &surface {
+            target.configure(&device, &config);
+        }
 
         let proj_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gui projection"),
@@ -230,7 +288,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let scale_factor = window.scale_factor() as f32;
+        let scale_factor = metrics.scale;
         queue.write_buffer(
             &proj_buffer,
             0,
@@ -581,6 +639,7 @@ impl Renderer {
                     wgpu::TextureFormat::Rgba8Unorm
                 },
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[
                     wgpu::TextureFormat::Rgba8Unorm,
@@ -857,7 +916,9 @@ impl Renderer {
         if self.config.present_mode != mode {
             self.config.present_mode = mode;
             if self.config.width > 0 && self.config.height > 0 {
-                self.surface.configure(&self.device, &self.config);
+                if let Some(target) = &self.surface {
+                    target.configure(&self.device, &self.config);
+                }
             }
         }
     }
@@ -869,7 +930,9 @@ impl Renderer {
         self.config.width = width;
         self.config.height = height;
         self.scale_factor = scale_factor;
-        self.surface.configure(&self.device, &self.config);
+        if let Some(target) = &self.surface {
+            target.configure(&self.device, &self.config);
+        }
         self.queue.write_buffer(
             &self.proj_buffer,
             0,
@@ -1082,24 +1145,68 @@ impl Renderer {
         }
     }
 
-    pub fn render(
+    pub fn render(&mut self, draw: &DrawData, backdrop: [u8; 4]) {
+        self.render_with_overlays(draw, Overlay::default(), Overlay::default(), backdrop);
+    }
+
+    pub fn submit_offscreen(&mut self) {
+        if let Some((index, queries)) = self.frame.timing.take() {
+            if let (Some(timer), Some(encoder)) = (&self.frame.timer, &mut self.frame.encoder) {
+                drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Frame end"),
+                    timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                        query_set: &queries,
+                        beginning_of_pass_write_index: None,
+                        end_of_pass_write_index: Some(index as u32 * 2 + 1),
+                    }),
+                }));
+                timer.resolve(encoder, index);
+            }
+            self.frame.submit(&self.queue);
+            if let Some(timer) = &self.frame.timer {
+                timer.map(index);
+            }
+        } else {
+            self.frame.submit(&self.queue);
+        }
+        self.stats.draw_calls = std::mem::take(&mut self.frame.draws);
+        self.stats.uploaded_bytes = std::mem::take(&mut self.frame.bytes);
+    }
+
+    pub fn read_target(&mut self, id: TextureId) -> Result<Vec<u8>, String> {
+        let target = self
+            .targets
+            .iter()
+            .find(|t| t.id == id)
+            .ok_or("render target missing")?;
+        let mut encoder = self.frame.take_encoder();
+        let capture = crate::capture::FrameCapture::encode(
+            &self.device,
+            &mut encoder,
+            &target.texture,
+            Default::default(),
+        );
+        self.frame.encoder = Some(encoder);
+        self.submit_offscreen();
+        capture.read(&self.device)
+    }
+
+    pub fn render_with_overlays(
         &mut self,
         draw: &DrawData,
-        chrome: &ChromeMesh,
-        cursor: &OrbitalCursor,
+        chrome: Overlay<'_>,
+        cursor: Overlay<'_>,
         backdrop: [u8; 4],
     ) {
         self.render_inner(draw, chrome, cursor, backdrop);
-        self.frame.submit(&self.queue);
-        self.stats.draw_calls = std::mem::take(&mut self.frame.draws);
-        self.stats.uploaded_bytes = std::mem::take(&mut self.frame.bytes);
+        self.submit_offscreen();
     }
 
     fn render_inner(
         &mut self,
         draw: &DrawData,
-        chrome: &ChromeMesh,
-        cursor: &OrbitalCursor,
+        chrome: Overlay<'_>,
+        cursor: Overlay<'_>,
         backdrop: [u8; 4],
     ) {
         if self.config.width == 0 || self.config.height == 0 {
@@ -1142,10 +1249,10 @@ impl Renderer {
             self.stencil = Some((texture, view));
         }
 
-        let cursor_vertex_bytes = vertex_bytes(&cursor.vertices);
-        let cursor_index_bytes = index_bytes(&cursor.indices);
-        let chrome_vertex_bytes = vertex_bytes(&chrome.vertices);
-        let chrome_index_bytes = index_bytes(&chrome.indices);
+        let cursor_vertex_bytes = vertex_bytes(cursor.vertices);
+        let cursor_index_bytes = index_bytes(cursor.indices);
+        let chrome_vertex_bytes = vertex_bytes(chrome.vertices);
+        let chrome_index_bytes = index_bytes(chrome.indices);
         let triangles = !self.optimization.enabled()
             || self
                 .plan
@@ -1190,24 +1297,33 @@ impl Renderer {
 
         self.frame_progress
             .mark(crate::frame_watchdog::Stage::Acquire);
-        let surface_texture = match self.surface.get_current_texture() {
+        let (Some(surface), Some(window)) = (&self.surface, &self.window) else {
+            return;
+        };
+        let surface_texture = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) => t,
             wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Timeout => {
                 return;
             }
             wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
                 drop(t);
-                self.surface.configure(&self.device, &self.config);
+                if let Some(target) = &self.surface {
+                    target.configure(&self.device, &self.config);
+                }
                 return;
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.config);
+                if let Some(target) = &self.surface {
+                    target.configure(&self.device, &self.config);
+                }
                 return;
             }
             wgpu::CurrentSurfaceTexture::Lost => {
-                if let Ok(surface) = self.instance.create_surface(self.window.clone()) {
-                    self.surface = surface;
-                    self.surface.configure(&self.device, &self.config);
+                if let Ok(surface) = window.surface(&self.instance) {
+                    self.surface = Some(surface);
+                    if let Some(target) = &self.surface {
+                        target.configure(&self.device, &self.config);
+                    }
                 }
                 return;
             }
@@ -1415,7 +1531,7 @@ impl Renderer {
         self.frame.draws += draw_calls
             + u64::from(!chrome.indices.is_empty())
             + u64::from(!cursor.indices.is_empty());
-        self.window.pre_present_notify();
+        window.pre_present_notify();
         self.frame_progress
             .mark(crate::frame_watchdog::Stage::Present);
         self.queue.present(surface_texture);

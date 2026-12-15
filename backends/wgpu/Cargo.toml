@@ -1,0 +1,12 @@
+[package]
+name = "tacita-wgpu"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tacita = { path = "../../core" }
+wgpu = "30"
+png = "0.17"
+
+[dev-dependencies]
+pollster = "0.4"

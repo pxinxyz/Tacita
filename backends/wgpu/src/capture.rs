@@ -60,7 +60,7 @@ impl FrameCapture {
         }
     }
 
-    pub fn write(self, device: &wgpu::Device) -> Result<(), String> {
+    pub fn read(&self, device: &wgpu::Device) -> Result<Vec<u8>, String> {
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         self.buffer
             .slice(..)
@@ -93,6 +93,11 @@ impl FrameCapture {
                 pixel.swap(0, 2);
             }
         }
+        Ok(pixels)
+    }
+
+    pub fn write(self, device: &wgpu::Device) -> Result<(), String> {
+        let pixels = self.read(device)?;
         if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
