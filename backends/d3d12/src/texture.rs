@@ -10,8 +10,8 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_HEAP_TYPE_DEFAULT, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_RESOURCE_DESC,
     D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST,
     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_SHADER_RESOURCE_VIEW_DESC,
-    D3D12_SHADER_RESOURCE_VIEW_DESC_0, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_SUBRESOURCE_FOOTPRINT,
-    D3D12_TEX2D_SRV, D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
+    D3D12_SHADER_RESOURCE_VIEW_DESC_0, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_TEX2D_SRV,
+    D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
     D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
     D3D12_TEXTURE_LAYOUT_UNKNOWN,
 };
@@ -21,8 +21,6 @@ use crate::pipeline::{Retired, RetiredKind, UploadRing};
 use crate::{expect_resource, record_transition_barrier, BackendError, Device, FrameSync, Queue};
 
 const FIRST_HOST_SLOT: u32 = 1;
-
-const PITCH_ALIGNMENT: u64 = 256;
 
 struct Texture {
     resource: ID3D12Resource,
@@ -231,8 +229,8 @@ impl TextureSet {
         width: u32,
         height: u32,
     ) -> Result<(), BackendError> {
-        let expected = width as usize * height as usize;
-        if width == 0 || height == 0 || pixels.len() != expected {
+        let expected = pixel_count(width, height)?;
+        if pixels.len() != expected {
             return Err(BackendError::InvalidTextureData(format!(
                 "atlas pixel data is {} bytes, expected width * height = \
                  {width} * {height} = {expected}",
@@ -288,8 +286,8 @@ impl TextureSet {
         if id == TextureId::FONT || id == TextureId::WHITE {
             return Err(BackendError::ReservedTextureId(id.0));
         }
-        let expected = width as usize * height as usize * 4;
-        if width == 0 || height == 0 || rgba.len() != expected {
+        let expected = pixel_count(width, height)? * 4;
+        if rgba.len() != expected {
             return Err(BackendError::InvalidTextureData(format!(
                 "host texture data is {} bytes, expected width * height * 4 = \
                  {width} * {height} * 4 = {expected}",
@@ -360,9 +358,34 @@ fn upload_texture(
         None => create_texture_resource(ctx.device, width, height, encoding)?,
     };
 
-    let row_bytes = width as usize * 4;
-    let row_pitch = align_up(row_bytes as u64, PITCH_ALIGNMENT) as usize;
-    let staging = UploadRing::new(ctx.device, (row_pitch * height as usize) as u64)?;
+    let desc = unsafe { texture.GetDesc() };
+    let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+    let mut rows = 0;
+    let mut row_bytes = 0;
+    let mut total_bytes = 0;
+    unsafe {
+        ctx.device.GetCopyableFootprints(
+            &desc,
+            0,
+            1,
+            0,
+            Some(&mut footprint),
+            Some(&mut rows),
+            Some(&mut row_bytes),
+            Some(&mut total_bytes),
+        );
+    }
+    if total_bytes == u64::MAX
+        || rows != height
+        || row_bytes != u64::from(width) * 4
+        || row_bytes * u64::from(rows) != rgba.len() as u64
+    {
+        return Err(BackendError::InvalidTextureData(
+            "incompatible texture upload footprint".into(),
+        ));
+    }
+    let row_pitch = footprint.Footprint.RowPitch as usize;
+    let staging = UploadRing::new(ctx.device, total_bytes)?;
 
     let allocator: ID3D12CommandAllocator = unsafe {
         ctx.device
@@ -376,11 +399,13 @@ fn upload_texture(
     .map_err(BackendError::CommandListCreation)?;
 
     unsafe {
-        for row in 0..height as usize {
+        for (row, bytes) in rgba.chunks_exact(row_bytes as usize).enumerate() {
             std::ptr::copy_nonoverlapping(
-                rgba.as_ptr().add(row * row_bytes),
-                staging.mapped.add(row * row_pitch),
-                row_bytes,
+                bytes.as_ptr(),
+                staging
+                    .mapped
+                    .add(footprint.Offset as usize + row * row_pitch),
+                bytes.len(),
             );
         }
 
@@ -403,16 +428,7 @@ fn upload_texture(
             pResource: std::mem::ManuallyDrop::new(Some(staging.buffer.clone())),
             Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
             Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
-                    Offset: 0,
-                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
-                        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                        Width: width,
-                        Height: height,
-                        Depth: 1,
-                        RowPitch: row_pitch as u32,
-                    },
-                },
+                PlacedFootprint: footprint,
             },
         };
         list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
@@ -485,6 +501,12 @@ fn create_texture_resource(
     expect_resource(texture, BackendError::TextureCreation)
 }
 
-fn align_up(value: u64, alignment: u64) -> u64 {
-    (value + alignment - 1) & !(alignment - 1)
+fn pixel_count(width: u32, height: u32) -> Result<usize, BackendError> {
+    use windows::Win32::Graphics::Direct3D12::D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION as MAX;
+    if !(1..=MAX).contains(&width) || !(1..=MAX).contains(&height) {
+        return Err(BackendError::InvalidTextureData(
+            "invalid texture dimensions".into(),
+        ));
+    }
+    Ok(width as usize * height as usize)
 }

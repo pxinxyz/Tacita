@@ -196,6 +196,41 @@ fn full_quad(id: TextureId) -> ([DrawVert; 4], [u32; 6], [DrawCmd; 1]) {
     )
 }
 #[test]
+fn odd_width_uploads_preserve_padded_rows_and_texture_encoding() {
+    use tacita_d3d12::TextureEncoding;
+    let mut h = Harness::new();
+    let id = TextureId(77);
+    let data: Vec<_> = (0..3)
+        .flat_map(|y| (0..65).flat_map(move |x| [x * 2, y * 64, 128, 255]))
+        .collect();
+    let (mut vertices, indices, commands) = full_quad(id);
+    for vertex in &mut vertices {
+        vertex.uv = vertex.pos.map(|p| p / 64.);
+        vertex.col = [255; 4];
+    }
+    let draw = DrawData {
+        vertices: &vertices,
+        indices: &indices,
+        commands: &commands,
+        effects: &[],
+    };
+    for (encoding, mid) in [(TextureEncoding::Linear, 128), (TextureEncoding::Srgb, 55)] {
+        h.backend
+            .add_host_texture_encoded(id, &data, 65, 3, encoding)
+            .unwrap();
+        let pixels = h.render(&draw);
+        assert!(pixel(&pixels, 0, 0)[2].abs_diff(mid) <= 1);
+        let last = pixel(&pixels, 63, 63);
+        assert!(last[..3].iter().all(|v| v.abs_diff(mid) <= 1), "{last:?}");
+        assert_eq!(last[3], 255);
+    }
+    assert!(h
+        .backend
+        .add_host_texture(id, &[], u32::MAX, u32::MAX)
+        .is_err());
+}
+
+#[test]
 fn optimized_quads_match_original_interpolation_order_and_mixed_triangles() {
     let mut h = Harness::new();
     let rgba: Vec<u8> = (0..64 * 64)
