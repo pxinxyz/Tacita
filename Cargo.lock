@@ -1834,6 +1834,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tacita-win32-host"
+version = "0.1.0"
+dependencies = [
+ "tacita",
+ "tacita-d3d11",
+ "tacita-win32",
+ "windows",
+]
+
+[[package]]
 name = "termcolor"
 version = "1.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

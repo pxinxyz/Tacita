@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "demo", "sdk", "ffi", "host", "backends/shaders", "backends/d3d11", "backends/d3d12", "adapters/win32"]
+members = ["core", "demo", "sdk", "ffi", "host", "backends/shaders", "backends/d3d11", "backends/d3d12", "adapters/win32", "hosts/win32"]
 
 # Debug builds of the library are optimized; debug builds of the workspace's
 # own binaries/tests are not.
