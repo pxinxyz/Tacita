@@ -173,7 +173,7 @@ impl TextureSet {
         let cpu_start = unsafe { heap.GetCPUDescriptorHandleForHeapStart() };
         let gpu_start = unsafe { heap.GetGPUDescriptorHandleForHeapStart() };
 
-        let white = [255u8, 255, 255, 255];
+        let white = [255u8];
         let atlas = upload_texture(
             ctx,
             None,
@@ -241,7 +241,7 @@ impl TextureSet {
             )));
         }
         let mut coverage = std::mem::take(&mut self.coverage);
-        let result = coverage.update(pixels, [width, height], |region, rgba| {
+        let result = coverage.update_native(pixels, [width, height], |region, rgba| {
             if self.atlas.width == width && self.atlas.height == height {
                 upload_texture(
                     ctx,
@@ -377,7 +377,13 @@ fn upload_texture(
 ) -> Result<Texture, BackendError> {
     let texture = match existing {
         Some(texture) => texture.resource.clone(),
-        None => create_texture_resource(ctx.device, width, height, encoding)?,
+        None => create_texture_resource(
+            ctx.device,
+            width,
+            height,
+            encoding,
+            rgba.len() == width as usize * height as usize,
+        )?,
     };
 
     let mut desc = unsafe { texture.GetDesc() };
@@ -402,7 +408,13 @@ fn upload_texture(
     }
     if total_bytes == u64::MAX
         || rows != height
-        || row_bytes != u64::from(width) * 4
+        || row_bytes
+            != u64::from(width)
+                * if desc.Format == windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8_UNORM {
+                    1
+                } else {
+                    4
+                }
         || row_bytes * u64::from(rows) != rgba.len() as u64
     {
         return Err(BackendError::InvalidTextureData(
@@ -476,6 +488,7 @@ fn create_texture_resource(
     width: u32,
     height: u32,
     encoding: crate::TextureEncoding,
+    coverage: bool,
 ) -> Result<ID3D12Resource, BackendError> {
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -484,7 +497,9 @@ fn create_texture_resource(
         Height: height,
         DepthOrArraySize: 1,
         MipLevels: 1,
-        Format: if encoding == crate::TextureEncoding::Srgb {
+        Format: if coverage {
+            windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8_UNORM
+        } else if encoding == crate::TextureEncoding::Srgb {
             windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
         } else {
             DXGI_FORMAT_R8G8B8A8_UNORM

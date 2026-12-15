@@ -27,12 +27,15 @@ fn create_texture(
     usage: D3D11_USAGE,
     encoding: crate::TextureEncoding,
 ) -> Result<Texture, BackendError> {
+    let coverage = rgba.len() == width as usize * height as usize;
     let desc = D3D11_TEXTURE2D_DESC {
         Width: width,
         Height: height,
         MipLevels: 1,
         ArraySize: 1,
-        Format: if encoding == crate::TextureEncoding::Srgb {
+        Format: if coverage {
+            windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8_UNORM
+        } else if encoding == crate::TextureEncoding::Srgb {
             windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
         } else {
             DXGI_FORMAT_R8G8B8A8_UNORM
@@ -48,7 +51,7 @@ fn create_texture(
     };
     let data = D3D11_SUBRESOURCE_DATA {
         pSysMem: rgba.as_ptr().cast(),
-        SysMemPitch: width * 4,
+        SysMemPitch: if coverage { width } else { width * 4 },
         SysMemSlicePitch: 0,
     };
     let mut texture = None;
@@ -92,7 +95,14 @@ fn update_region(
         back: 1,
     };
     unsafe {
-        context.UpdateSubresource(texture, 0, Some(&region), rgba.as_ptr().cast(), w * 4, 0);
+        context.UpdateSubresource(
+            texture,
+            0,
+            Some(&region),
+            rgba.as_ptr().cast(),
+            (rgba.len() / h as usize) as u32,
+            0,
+        );
     }
 }
 
@@ -175,7 +185,7 @@ impl TextureSet {
     pub(crate) fn new(device: &ID3D11Device) -> Result<Self, BackendError> {
         let atlas = create_texture(
             device,
-            &[255, 255, 255, 255],
+            &[255],
             1,
             1,
             D3D11_USAGE_DEFAULT,
@@ -205,7 +215,7 @@ impl TextureSet {
             )));
         }
         self.coverage
-            .update(pixels, [width, height], |region, rgba| {
+            .update_native(pixels, [width, height], |region, rgba| {
                 if self.atlas.width == width && self.atlas.height == height {
                     update_region(context, &self.atlas.texture, region, rgba);
                 } else {

@@ -54,6 +54,8 @@ struct QuadIn {
     return output;
 }
 fn gui_input_color(color:vec4<f32>,bit:u32)->vec4<f32> {
+    let coverage_bit=select(4096u,256u,bit==1u);
+    if ((u32(effects.mask_count.y)&coverage_bit)!=0u) {return vec4<f32>(1.0,1.0,1.0,color.r);}
     if ((u32(effects.mask_count.y)&bit)==0u) {return color;}
     return vec4<f32>(select(vec3<f32>(0),color.rgb/max(color.a,0.000001),color.a>0.0),color.a);
 }
@@ -92,26 +94,29 @@ fn paint(pos: vec2<f32>) -> vec4<f32> {
     }
     return vec4<f32>(total.rgb/max(total.a,0.000001),total.a*0.25);
 }
-fn mask_linear(tex: texture_2d<f32>,uv: vec2<f32>) -> f32 {
+fn mask_channel(c:vec4<f32>,index:u32)->f32 {
+    return select(c.a,c.r,(u32(effects.mask_count.y)&(512u << index))!=0u);
+}
+fn mask_linear(tex: texture_2d<f32>,uv: vec2<f32>,index:u32) -> f32 {
     let size=vec2<i32>(textureDimensions(tex));
     let p=saturate(uv)*vec2<f32>(size)-0.5;
     let b=vec2<i32>(floor(p)); let f=fract(p);
     let lo=clamp(b,vec2<i32>(0),size-1);
     let hi=clamp(b+1,vec2<i32>(0),size-1);
-    return mix(mix(textureLoad(tex,lo,0).a,textureLoad(tex,vec2<i32>(hi.x,lo.y),0).a,f.x),
-               mix(textureLoad(tex,vec2<i32>(lo.x,hi.y),0).a,textureLoad(tex,hi,0).a,f.x),f.y);
+    return mix(mix(mask_channel(textureLoad(tex,lo,0),index),mask_channel(textureLoad(tex,vec2<i32>(hi.x,lo.y),0),index),f.x),
+               mix(mask_channel(textureLoad(tex,vec2<i32>(lo.x,hi.y),0),index),mask_channel(textureLoad(tex,hi,0),index),f.x),f.y);
 }
 fn sample_mask(index: u32, uv: vec2<f32>) -> f32 {
     if ((u32(effects.mask_count.y)&(16u << index))!=0u) {
-        if (index == 0u) {return mask_linear(mask0,uv);}
-        if (index == 1u) {return mask_linear(mask1,uv);}
-        if (index == 2u) {return mask_linear(mask2,uv);}
-        if (index == 3u) {return mask_linear(mask3,uv);}
+        if (index == 0u) {return mask_linear(mask0,uv,index);}
+        if (index == 1u) {return mask_linear(mask1,uv,index);}
+        if (index == 2u) {return mask_linear(mask2,uv,index);}
+        if (index == 3u) {return mask_linear(mask3,uv,index);}
     }
-    if (index == 0u) { return textureSampleLevel(mask0,atlas_smp,uv,0).a; }
-    if (index == 1u) { return textureSampleLevel(mask1,atlas_smp,uv,0).a; }
-    if (index == 2u) { return textureSampleLevel(mask2,atlas_smp,uv,0).a; }
-    return textureSampleLevel(mask3,atlas_smp,uv,0).a;
+    if (index == 0u) { return mask_channel(textureSampleLevel(mask0,atlas_smp,uv,0),index); }
+    if (index == 1u) { return mask_channel(textureSampleLevel(mask1,atlas_smp,uv,0),index); }
+    if (index == 2u) { return mask_channel(textureSampleLevel(mask2,atlas_smp,uv,0),index); }
+    return mask_channel(textureSampleLevel(mask3,atlas_smp,uv,0),index);
 }
 
 fn shape_distance(pos: vec2<f32>) -> vec3<f32> {

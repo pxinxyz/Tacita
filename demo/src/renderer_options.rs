@@ -280,7 +280,7 @@ impl Renderer {
         texture: TextureId,
         effect: tacita::effects::DrawEffects,
     ) -> u32 {
-        self.filters.flags(self.source_texture(texture))
+        self.filters.sampling_flags(self.source_texture(texture))
             | tacita::rendering::alpha_flags(
                 self.texture_alpha_mode(texture),
                 self.alpha_mode,
@@ -300,7 +300,7 @@ impl Renderer {
     }
 
     pub(super) fn overlay_flags(&self) -> u32 {
-        u32::from(self.alpha_mode == AlphaMode::Premultiplied) << 1
+        256 | (u32::from(self.alpha_mode == AlphaMode::Premultiplied) << 1)
     }
 
     pub(super) fn surface_pipeline(&self, instanced: bool, mode: usize) -> &wgpu::RenderPipeline {

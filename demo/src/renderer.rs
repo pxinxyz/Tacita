@@ -310,7 +310,13 @@ impl Renderer {
             1,
         );
 
-        let atlas_texture = create_rgba_texture(&device, "gui font atlas", w, h);
+        let atlas_texture = create_texture(
+            &device,
+            "gui font atlas",
+            w,
+            h,
+            wgpu::TextureFormat::R8Unorm,
+        );
         let effects =
             crate::effects_renderer::EffectsRenderer::new(&device, effects_layout, &atlas_texture);
         let bind_group = create_bind_group(
@@ -872,7 +878,13 @@ impl Renderer {
             return;
         }
         if (w, h) != self.atlas_size {
-            self.atlas_texture = create_rgba_texture(&self.device, "gui font atlas", w, h);
+            self.atlas_texture = create_texture(
+                &self.device,
+                "gui font atlas",
+                w,
+                h,
+                wgpu::TextureFormat::R8Unorm,
+            );
             self.effects.set_atlas(&self.atlas_texture);
             self.bind_group = create_bind_group(
                 &self.device,
@@ -931,7 +943,13 @@ impl Renderer {
             }
             &padded
         };
-        let texture = create_rgba_texture(&self.device, "gui host texture", w, h);
+        let texture = create_texture(
+            &self.device,
+            "gui host texture",
+            w,
+            h,
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &texture,
@@ -1417,7 +1435,13 @@ pub(crate) fn index_bytes(indices: &[u32]) -> &[u8] {
     }
 }
 
-fn create_rgba_texture(device: &wgpu::Device, label: &str, w: u32, h: u32) -> wgpu::Texture {
+fn create_texture(
+    device: &wgpu::Device,
+    label: &str,
+    w: u32,
+    h: u32,
+    format: wgpu::TextureFormat,
+) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
@@ -1428,7 +1452,7 @@ fn create_rgba_texture(device: &wgpu::Device, label: &str, w: u32, h: u32) -> wg
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
+        format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     })
@@ -1480,7 +1504,7 @@ fn write_atlas(
     w: u32,
     h: u32,
 ) {
-    let Ok(()) = cache.update(pixels, [w, h], |[x, y, width, height], rgba| {
+    let Ok(()) = cache.update_native(pixels, [w, h], |[x, y, width, height], rgba| {
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture,
@@ -1491,7 +1515,7 @@ fn write_atlas(
             rgba,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(width * 4),
+                bytes_per_row: Some((rgba.len() / height as usize) as u32),
                 rows_per_image: None,
             },
             wgpu::Extent3d {

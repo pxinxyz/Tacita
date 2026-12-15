@@ -31,12 +31,16 @@ impl TextureFilters {
         u32::from(self.0.contains(&id)) << 3
     }
 
+    pub fn sampling_flags(&self, id: TextureId) -> u32 {
+        self.flags(id) | (u32::from(matches!(id, TextureId::WHITE | TextureId::FONT)) << 8)
+    }
+
     pub fn mask_flags(&self, effect: &crate::effects::DrawEffects) -> u32 {
-        if self.0.is_empty() {
-            return 0;
-        }
         (0..4).fold(0, |bits, i| {
-            bits | (effect.mask_texture(i).map_or(0, |id| self.flags(id)) << (i + 1))
+            bits | (effect
+                .mask_texture(i)
+                .map_or(0, |id| self.sampling_flags(id))
+                << (i + 1))
         })
     }
 }
@@ -236,6 +240,25 @@ impl AtlasCache {
         size: [u32; 2],
         upload: impl FnOnce([u32; 4], &[u8]) -> Result<(), E>,
     ) -> Result<(), E> {
+        self.transfer(pixels, size, true, upload)
+    }
+
+    pub fn update_native<E>(
+        &mut self,
+        pixels: &[u8],
+        size: [u32; 2],
+        upload: impl FnOnce([u32; 4], &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.transfer(pixels, size, false, upload)
+    }
+
+    fn transfer<E>(
+        &mut self,
+        pixels: &[u8],
+        size: [u32; 2],
+        expand: bool,
+        upload: impl FnOnce([u32; 4], &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
         let [width, height] = size.map(|v| v as usize);
         let count = width
             .checked_mul(height)
@@ -279,13 +302,15 @@ impl AtlasCache {
         }
         let region = [x, y, right - x, bottom - y].map(|v| v as u32);
         let ranges = (y..bottom).map(|r| r * stride + x * channels..r * stride + right * channels);
-        if channels == 4 && x == 0 && right == width {
+        let convert = expand && channels == 1;
+        if !convert && x == 0 && right == width {
             upload(region, &pixels[y * stride..bottom * stride])?;
         } else {
             self.scratch.clear();
-            self.scratch.reserve((right - x) * (bottom - y) * 4);
+            self.scratch
+                .reserve((right - x) * (bottom - y) * if convert { 4 } else { channels });
             for range in ranges.clone() {
-                if channels == 1 {
+                if convert {
                     for &a in &pixels[range] {
                         self.scratch.extend_from_slice(&[255, 255, 255, a]);
                     }
@@ -313,6 +338,27 @@ impl AtlasCache {
 }
 
 #[cfg(test)]
+#[test]
+fn coverage_uploads_one_byte_per_pixel() {
+    let mut cache = AtlasCache::default();
+    let mut data = [0; 77];
+    cache
+        .update_native(&data, [11, 7], |_, bytes| {
+            assert_eq!(bytes.len(), 77);
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+    data[12] = 43;
+    data[24] = 191;
+    cache
+        .update_native(&data, [11, 7], |region, bytes| {
+            assert_eq!(region, [1, 1, 2, 2]);
+            assert_eq!(bytes, [43, 0, 0, 191]);
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+}
+
 #[test]
 fn atlas_updates_crop_pixel_rows_and_retry_failed_transfers() {
     for channels in [1, 4] {

@@ -61,26 +61,29 @@ float4 paint(float2 pos) {
     }
     return float4(total.rgb/max(total.a,0.000001),total.a*0.25);
 }
-float maskLinear(Texture2D tex, float2 uv) {
+float maskChannel(float4 value, int index) {
+    return ((uint)maskCount.y & (512u << index))!=0 ? value.r : value.a;
+}
+float maskLinear(Texture2D tex, float2 uv, int index) {
     uint w,h; tex.GetDimensions(w,h);
     int2 last=int2(w,h)-1;
     float2 p=saturate(uv)*float2(w,h)-0.5;
     int2 b=(int2)floor(p);
     float2 f=frac(p);
-    return lerp(lerp(tex.Load(int3(clamp(b,0,last),0)).a,tex.Load(int3(clamp(b+int2(1,0),0,last),0)).a,f.x),
-                lerp(tex.Load(int3(clamp(b+int2(0,1),0,last),0)).a,tex.Load(int3(clamp(b+1,0,last),0)).a,f.x),f.y);
+    return lerp(lerp(maskChannel(tex.Load(int3(clamp(b,0,last),0)),index),maskChannel(tex.Load(int3(clamp(b+int2(1,0),0,last),0)),index),f.x),
+                lerp(maskChannel(tex.Load(int3(clamp(b+int2(0,1),0,last),0)),index),maskChannel(tex.Load(int3(clamp(b+1,0,last),0)),index),f.x),f.y);
 }
 float sampleMask(int index, float2 uv) {
     if (((uint)maskCount.y & (16u << index))!=0) {
-        if (index == 0) {return maskLinear(mask0,uv);}
-        if (index == 1) {return maskLinear(mask1,uv);}
-        if (index == 2) {return maskLinear(mask2,uv);}
-        if (index == 3) {return maskLinear(mask3,uv);}
+        if (index == 0) {return maskLinear(mask0,uv,index);}
+        if (index == 1) {return maskLinear(mask1,uv,index);}
+        if (index == 2) {return maskLinear(mask2,uv,index);}
+        if (index == 3) {return maskLinear(mask3,uv,index);}
     }
-    if (index == 0) return mask0.SampleLevel(sampler0,uv,0).a;
-    if (index == 1) return mask1.SampleLevel(sampler0,uv,0).a;
-    if (index == 2) return mask2.SampleLevel(sampler0,uv,0).a;
-    return mask3.SampleLevel(sampler0,uv,0).a;
+    if (index == 0) return maskChannel(mask0.SampleLevel(sampler0,uv,0),index);
+    if (index == 1) return maskChannel(mask1.SampleLevel(sampler0,uv,0),index);
+    if (index == 2) return maskChannel(mask2.SampleLevel(sampler0,uv,0),index);
+    return maskChannel(mask3.SampleLevel(sampler0,uv,0),index);
 }
 
 // Circular per-corner SDF and its outward normal, in logical pixels.
@@ -264,6 +267,7 @@ float reveal(Mask m, float2 pos) {
 
 float4 filtered(float2 uv);
 float4 guiInputColor(float4 color, uint bit) {
+    if (((uint)maskCount.y & (bit==1u ? 256u : 4096u))!=0) return float4(1,1,1,color.r);
     if (((uint)maskCount.y & bit)!=0) color.rgb = color.a>0 ? color.rgb/color.a : 0;
     return color;
 }

@@ -477,7 +477,7 @@ impl D3d11Backend {
                     }
                     bound_mode = Some(mode);
                 }
-                let flags = self.filters.flags(cmd.texture)
+                let flags = self.filters.sampling_flags(cmd.texture)
                     | self.filters.mask_flags(&effects)
                     | tacita::rendering::alpha_flags(
                         self.texture_alpha_mode(cmd.texture),

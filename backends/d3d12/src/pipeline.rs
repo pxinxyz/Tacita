@@ -719,7 +719,7 @@ impl Pipeline {
         }
         let states = &mut self.rasters[raster];
         let command_flags = |texture: TextureId, effect: tacita::effects::DrawEffects| {
-            self.filters.flags(texture)
+            self.filters.sampling_flags(texture)
                 | tacita::rendering::alpha_flags(
                     rendering_options::texture_alpha(&self.texture_alpha, texture),
                     self.alpha_mode,
