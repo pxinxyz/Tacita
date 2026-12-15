@@ -20,8 +20,6 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SA
 use crate::pipeline::{Retired, RetiredKind, UploadRing};
 use crate::{expect_resource, record_transition_barrier, BackendError, Device, FrameSync, Queue};
 
-const SRV_HEAP_CAPACITY: u32 = 64;
-
 const FIRST_HOST_SLOT: u32 = 1;
 
 const PITCH_ALIGNMENT: u64 = 256;
@@ -73,6 +71,7 @@ impl UploadContext<'_> {
 
 pub(crate) struct TextureSet {
     heap: ID3D12DescriptorHeap,
+    capacity: u32,
     descriptor_size: u32,
     cpu_start: D3D12_CPU_DESCRIPTOR_HANDLE,
     gpu_start: D3D12_GPU_DESCRIPTOR_HANDLE,
@@ -164,10 +163,10 @@ impl TextureSet {
         Ok(())
     }
 
-    pub(crate) fn new(ctx: &mut UploadContext) -> Result<Self, BackendError> {
+    pub(crate) fn new(ctx: &mut UploadContext, capacity: u32) -> Result<Self, BackendError> {
         let desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            NumDescriptors: SRV_HEAP_CAPACITY,
+            NumDescriptors: capacity,
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
             NodeMask: 0,
         };
@@ -184,6 +183,7 @@ impl TextureSet {
         let atlas = upload_texture(ctx, None, &white, 1, 1, crate::TextureEncoding::Linear)?;
         let set = Self {
             heap,
+            capacity,
             descriptor_size,
             cpu_start,
             gpu_start,
@@ -205,8 +205,8 @@ impl TextureSet {
         if let Some(slot) = self.free_slots.pop() {
             return Ok(slot);
         }
-        if self.next_fresh_slot >= SRV_HEAP_CAPACITY {
-            return Err(BackendError::DescriptorHeapExhausted(SRV_HEAP_CAPACITY));
+        if self.next_fresh_slot >= self.capacity {
+            return Err(BackendError::DescriptorHeapExhausted(self.capacity));
         }
         let slot = self.next_fresh_slot;
         self.next_fresh_slot += 1;

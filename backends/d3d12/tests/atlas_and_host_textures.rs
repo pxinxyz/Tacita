@@ -310,7 +310,8 @@ fn removal_unregisters_host_and_gpu_textures_without_waiting() {
 
 #[test]
 fn descriptor_heap_exhaustion_rejects_ids_past_capacity() {
-    let (mut backend, queue, target) = setup();
+    let (mut backend, device, queue) = D3d12Backend::create_device_with_srv_capacity(64).unwrap();
+    let target = OffscreenTarget::new(&device, W, H).unwrap();
     let texel = [255u8, 0, 0, 255];
 
     for id in 2..=64u64 {
@@ -343,6 +344,48 @@ fn descriptor_heap_exhaustion_rejects_ids_past_capacity() {
     target
         .readback(&queue, backend.sync_mut())
         .expect("final drain");
+}
+
+#[test]
+fn default_heap_accepts_more_than_sixty_four_descriptors() {
+    let (mut backend, _, target) = setup();
+    for id in 2..=128 {
+        backend
+            .add_gpu_texture(TextureId(id), target.resource())
+            .unwrap();
+    }
+}
+
+#[test]
+fn descriptors_are_reused_only_after_the_retirement_fence() {
+    use windows::Win32::Graphics::Direct3D12::{ID3D12Fence, D3D12_FENCE_FLAG_NONE};
+    let (mut backend, device, queue) = D3d12Backend::create_device_with_srv_capacity(2).unwrap();
+    for capacity in [0, 1, u32::MAX] {
+        assert!(matches!(
+            D3d12Backend::new_with_srv_capacity(&device, &queue, capacity),
+            Err(BackendError::InvalidTextureData(_))
+        ));
+    }
+    let target = OffscreenTarget::new(&device, 1, 1).unwrap();
+    backend
+        .add_gpu_texture(TextureId(2), target.resource())
+        .unwrap();
+    let gate: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
+    unsafe { queue.Wait(&gate, 1) }.unwrap();
+    let blocked = (|| {
+        backend.sync_mut().signal(&queue)?;
+        backend.remove_texture(TextureId(2))?;
+        backend.add_gpu_texture(TextureId(3), target.resource())
+    })();
+    unsafe { gate.Signal(1) }.unwrap();
+    assert!(matches!(
+        blocked,
+        Err(BackendError::DescriptorHeapExhausted(2))
+    ));
+    backend.sync_mut().signal_and_wait(&queue).unwrap();
+    backend
+        .add_gpu_texture(TextureId(3), target.resource())
+        .unwrap();
 }
 
 #[test]

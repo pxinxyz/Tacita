@@ -235,6 +235,7 @@ impl Pipeline {
         device: &Device,
         queue: &Queue,
         sync: &mut FrameSync,
+        srv_capacity: u32,
     ) -> Result<Self, BackendError> {
         let root_signature = create_root_signature(device)?;
         let shaders =
@@ -259,7 +260,7 @@ impl Pipeline {
                 sync,
                 retired: &mut retired,
             };
-            TextureSet::new(&mut ctx)?
+            TextureSet::new(&mut ctx, srv_capacity)?
         };
 
         let mut slots = Vec::with_capacity(FRAMES_IN_FLIGHT);

@@ -135,6 +135,7 @@ impl std::error::Error for BackendError {
 }
 
 pub const FRAMES_IN_FLIGHT: usize = 2;
+pub const DEFAULT_SRV_CAPACITY: u32 = 1024;
 
 #[test]
 fn target_view_inference_keeps_the_resource_family() {
@@ -359,8 +360,22 @@ pub struct D3d12Backend {
 
 impl D3d12Backend {
     pub fn new(device: &Device, queue: &Queue) -> Result<Self, BackendError> {
+        Self::new_with_srv_capacity(device, queue, DEFAULT_SRV_CAPACITY)
+    }
+
+    pub fn new_with_srv_capacity(
+        device: &Device,
+        queue: &Queue,
+        capacity: u32,
+    ) -> Result<Self, BackendError> {
+        use windows::Win32::Graphics::Direct3D12::D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 as MAX;
+        if !(2..=MAX).contains(&capacity) {
+            return Err(BackendError::InvalidTextureData(format!(
+                "SRV capacity must be between 2 and {MAX}"
+            )));
+        }
         let mut sync = FrameSync::new(device)?;
-        let pipeline = pipeline::Pipeline::new(device, queue, &mut sync)
+        let pipeline = pipeline::Pipeline::new(device, queue, &mut sync, capacity)
             .map_err(|e| e.with_device_reason(device))?;
         Ok(Self {
             device: device.clone(),
@@ -374,6 +389,12 @@ impl D3d12Backend {
     }
 
     pub fn create_device() -> Result<(Self, Device, Queue), BackendError> {
+        Self::create_device_with_srv_capacity(DEFAULT_SRV_CAPACITY)
+    }
+
+    pub fn create_device_with_srv_capacity(
+        capacity: u32,
+    ) -> Result<(Self, Device, Queue), BackendError> {
         let mut device: Option<Device> = None;
         unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device) }
             .map_err(BackendError::DeviceCreation)?;
@@ -390,7 +411,7 @@ impl D3d12Backend {
         let queue: Queue = unsafe { device.CreateCommandQueue(&queue_desc) }
             .map_err(|e| BackendError::CommandQueueCreation(e).with_device_reason(&device))?;
 
-        let backend = Self::new(&device, &queue)?;
+        let backend = Self::new_with_srv_capacity(&device, &queue, capacity)?;
         Ok((backend, device, queue))
     }
 
