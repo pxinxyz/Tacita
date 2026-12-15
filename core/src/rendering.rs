@@ -138,6 +138,156 @@ pub struct RenderStats {
     pub gpu_ms: Option<f64>,
 }
 
+#[derive(Default)]
+pub struct AtlasCache {
+    size: [u32; 2],
+    pixels: Vec<u8>,
+    scratch: Vec<u8>,
+}
+
+impl AtlasCache {
+    pub fn from_rgba(pixels: &[u8], size: [u32; 2]) -> Self {
+        Self {
+            size,
+            pixels: pixels.to_vec(),
+            scratch: Vec::new(),
+        }
+    }
+
+    pub fn update<E>(
+        &mut self,
+        pixels: &[u8],
+        size: [u32; 2],
+        upload: impl FnOnce([u32; 4], &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let [width, height] = size.map(|v| v as usize);
+        let count = width
+            .checked_mul(height)
+            .expect("atlas dimensions overflow");
+        assert!(count > 0);
+        let channels = if pixels.len() == count { 1 } else { 4 };
+        assert_eq!(count.checked_mul(channels), Some(pixels.len()));
+        let stride = width * channels;
+        let replace = self.size != size || self.pixels.len() != pixels.len();
+        let (mut x, mut y, mut right, mut bottom) = (0, 0, width, height);
+        if !replace {
+            x = width;
+            y = height;
+            right = 0;
+            bottom = 0;
+            for (row, (old, new)) in self
+                .pixels
+                .chunks_exact(stride)
+                .zip(pixels.chunks_exact(stride))
+                .enumerate()
+            {
+                if old == new {
+                    continue;
+                }
+                y = y.min(row);
+                bottom = row + 1;
+                let mut left = 0;
+                while left < x * channels && old[left] == new[left] {
+                    left += 1;
+                }
+                x = left / channels;
+                let mut end = stride;
+                while end > right * channels && old[end - 1] == new[end - 1] {
+                    end -= 1;
+                }
+                right = end.div_ceil(channels);
+            }
+            if y == height {
+                return Ok(());
+            }
+        }
+        let region = [x, y, right - x, bottom - y].map(|v| v as u32);
+        let ranges = (y..bottom).map(|r| r * stride + x * channels..r * stride + right * channels);
+        if channels == 4 && x == 0 && right == width {
+            upload(region, &pixels[y * stride..bottom * stride])?;
+        } else {
+            self.scratch.clear();
+            self.scratch.reserve((right - x) * (bottom - y) * 4);
+            for range in ranges.clone() {
+                if channels == 1 {
+                    for &a in &pixels[range] {
+                        self.scratch.extend_from_slice(&[255, 255, 255, a]);
+                    }
+                } else {
+                    self.scratch.extend_from_slice(&pixels[range]);
+                }
+            }
+            let result = upload(region, &self.scratch);
+            if self.scratch.capacity() > 1024 * 1024 {
+                self.scratch = Vec::new();
+            }
+            result?;
+        }
+        if replace {
+            self.size = size;
+            self.pixels.clear();
+            self.pixels.extend_from_slice(pixels);
+        } else {
+            for range in ranges {
+                self.pixels[range.clone()].copy_from_slice(&pixels[range]);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn atlas_updates_crop_pixel_rows_and_retry_failed_transfers() {
+    for channels in [1, 4] {
+        let mut cache = AtlasCache::default();
+        let mut pixels = alloc::vec![0; 35 * channels];
+        cache
+            .update(&pixels, [7, 5], |rect, data| {
+                assert_eq!(rect, [0, 0, 7, 5]);
+                assert_eq!(data.len(), 140);
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+        pixels[10 * channels + channels - 1] = 123;
+        pixels[23 * channels + channels - 1] = 212;
+        assert_eq!(cache.update(&pixels, [7, 5], |_, _| Err(1)), Err(1));
+        cache
+            .update(&pixels, [7, 5], |rect, data| {
+                assert_eq!(rect, [2, 1, 2, 3]);
+                assert_eq!(data.len(), 24);
+                assert_eq!(data[7], 123);
+                assert_eq!(data[19], 212);
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+        cache
+            .update::<()>(&pixels, [7, 5], |_, _| panic!())
+            .unwrap();
+        pixels[34 * channels] = 9;
+        cache
+            .update(&pixels, [7, 5], |rect, data| {
+                assert_eq!(rect, [6, 4, 1, 1]);
+                assert_eq!(
+                    data,
+                    if channels == 1 {
+                        [255, 255, 255, 9]
+                    } else {
+                        [9, 0, 0, 0]
+                    }
+                );
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+        cache
+            .update(&pixels, [5, 7], |rect, _| {
+                assert_eq!(rect, [0, 0, 5, 7]);
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+    }
+}
+
 #[cfg(test)]
 mod sampling_tests {
     use super::*;

@@ -107,7 +107,8 @@ pub struct Renderer {
     atlas_texture: wgpu::Texture,
     atlas_size: (u32, u32),
     atlas_generation: u64,
-    color_atlas_key: Option<(TextureId, u64)>,
+    coverage: tacita::rendering::AtlasCache,
+    color_atlas: Option<(TextureId, u64, wgpu::Texture, tacita::rendering::AtlasCache)>,
     host_textures: Vec<(u64, wgpu::BindGroup)>,
     vertex_buffer: wgpu::Buffer,
     vertex_capacity: u64,
@@ -319,7 +320,8 @@ impl Renderer {
             &atlas_texture,
             &sampler,
         );
-        write_atlas(&queue, &atlas_texture, pixels, w, h);
+        let mut coverage = Default::default();
+        write_atlas(&mut coverage, &queue, &atlas_texture, pixels, w, h);
 
         let vertex_capacity = 4096 * VERTEX_SIZE;
         let index_capacity = 8192 * 4;
@@ -389,7 +391,8 @@ impl Renderer {
             atlas_texture,
             atlas_size: (w, h),
             atlas_generation: generation,
-            color_atlas_key: None,
+            coverage,
+            color_atlas: None,
             host_textures: Vec::new(),
             vertex_buffer,
             vertex_capacity,
@@ -840,23 +843,35 @@ impl Renderer {
 
     pub fn invalidate_atlas(&mut self) {
         self.atlas_generation = u64::MAX;
-        self.color_atlas_key = None;
+        self.color_atlas = None;
+        self.coverage = Default::default();
     }
 
     pub fn sync_color_atlas(&mut self, font: &tacita::font::Font) {
         let Some(id) = font.color_atlas_texture() else {
             return;
         };
-        let key = (id, font.color_atlas_generation());
-        if self.color_atlas_key == Some(key) {
-            return;
-        }
+        let generation = font.color_atlas_generation();
         let (pixels, w, h) = font.color_atlas_pixels();
         if pixels.is_empty() {
             return;
         }
-        self.add_host_texture(id, pixels, w, h);
-        self.color_atlas_key = Some(key);
+        if let Some((key, old, texture, cache)) = &mut self.color_atlas {
+            if *key == id && texture.width() == w && texture.height() == h {
+                if *old != generation {
+                    write_atlas(cache, &self.queue, texture, pixels, w, h);
+                    *old = generation;
+                }
+                return;
+            }
+        }
+        let texture = self.upload_host_texture(id, pixels, w, h);
+        self.color_atlas = Some((
+            id,
+            generation,
+            texture,
+            tacita::rendering::AtlasCache::from_rgba(pixels, [w, h]),
+        ));
     }
 
     pub fn sync_atlas(&mut self, pixels: &[u8], w: u32, h: u32, generation: u64) {
@@ -876,11 +891,29 @@ impl Renderer {
             self.atlas_size = (w, h);
             eprintln!("[demo] atlas grew to {w}x{h} (generation {generation})");
         }
-        write_atlas(&self.queue, &self.atlas_texture, pixels, w, h);
+        write_atlas(
+            &mut self.coverage,
+            &self.queue,
+            &self.atlas_texture,
+            pixels,
+            w,
+            h,
+        );
         self.atlas_generation = generation;
     }
 
     pub fn add_host_texture(&mut self, id: TextureId, rgba: &[u8], w: u32, h: u32) {
+        if self
+            .color_atlas
+            .as_ref()
+            .is_some_and(|(key, ..)| *key == id)
+        {
+            self.color_atlas = None;
+        }
+        self.upload_host_texture(id, rgba, w, h);
+    }
+
+    fn upload_host_texture(&mut self, id: TextureId, rgba: &[u8], w: u32, h: u32) -> wgpu::Texture {
         assert!(
             id != TextureId::FONT && id != TextureId::WHITE,
             "TextureId {id:?} is reserved for the built-in atlas"
@@ -938,6 +971,7 @@ impl Renderer {
         self.texture_alpha.retain(|(key, _)| *key != id);
         self.effects.add_texture(id, &texture);
         self.host_textures.push((id.0, bind_group));
+        texture
     }
 
     fn bind_group_for(&self, id: TextureId) -> Option<&wgpu::BindGroup> {
@@ -1461,30 +1495,36 @@ fn create_bind_group_view(
     })
 }
 
-fn write_atlas(queue: &wgpu::Queue, texture: &wgpu::Texture, pixels: &[u8], w: u32, h: u32) {
-    let mut rgba = Vec::with_capacity(pixels.len() * 4);
-    for &a in pixels {
-        rgba.extend_from_slice(&[255, 255, 255, a]);
-    }
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        &rgba,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(4 * w),
-            rows_per_image: None,
-        },
-        wgpu::Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        },
-    );
+fn write_atlas(
+    cache: &mut tacita::rendering::AtlasCache,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    pixels: &[u8],
+    w: u32,
+    h: u32,
+) {
+    let Ok(()) = cache.update(pixels, [w, h], |[x, y, width, height], rgba| {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        Ok::<(), std::convert::Infallible>(())
+    });
 }
 
 fn create_effect_pipeline(

@@ -28,6 +28,7 @@ struct Texture {
 }
 
 struct HostTexture {
+    color: Option<Box<(crate::TextureEncoding, tacita::rendering::AtlasCache)>>,
     _texture: Texture,
     slot: u32,
 }
@@ -67,6 +68,7 @@ pub(crate) struct TextureSet {
     cpu_start: D3D12_CPU_DESCRIPTOR_HANDLE,
     gpu_start: D3D12_GPU_DESCRIPTOR_HANDLE,
     atlas: Texture,
+    coverage: tacita::rendering::AtlasCache,
     atlas_slot: u32,
     host: HashMap<u64, HostTexture>,
     free_slots: Vec<u32>,
@@ -145,6 +147,7 @@ impl TextureSet {
         if let Some(old) = self.host.insert(
             id.0,
             HostTexture {
+                color: None,
                 _texture: texture,
                 slot,
             },
@@ -171,7 +174,13 @@ impl TextureSet {
         let gpu_start = unsafe { heap.GetGPUDescriptorHandleForHeapStart() };
 
         let white = [255u8, 255, 255, 255];
-        let atlas = upload_texture(ctx, None, &white, 1, 1, crate::TextureEncoding::Linear)?;
+        let atlas = upload_texture(
+            ctx,
+            None,
+            &white,
+            [0, 0, 1, 1],
+            crate::TextureEncoding::Linear,
+        )?;
         let set = Self {
             heap,
             capacity,
@@ -179,6 +188,7 @@ impl TextureSet {
             cpu_start,
             gpu_start,
             atlas,
+            coverage: Default::default(),
             atlas_slot: 0,
             host: HashMap::new(),
             free_slots: Vec::new(),
@@ -230,40 +240,59 @@ impl TextureSet {
                 pixels.len()
             )));
         }
-        let mut rgba = Vec::with_capacity(expected * 4);
-        for &a in pixels {
-            rgba.extend_from_slice(&[255, 255, 255, a]);
-        }
-        if self.atlas.width == width && self.atlas.height == height {
-            self.atlas = upload_texture(
-                ctx,
-                Some(&self.atlas),
-                &rgba,
-                width,
-                height,
-                crate::TextureEncoding::Linear,
-            )?;
-            return Ok(());
-        }
-        let slot = self.take_slot()?;
-        let atlas = match upload_texture(
-            ctx,
-            None,
-            &rgba,
-            width,
-            height,
-            crate::TextureEncoding::Linear,
-        ) {
-            Ok(atlas) => atlas,
-            Err(e) => {
-                self.free_slots.push(slot);
-                return Err(e);
+        let mut coverage = std::mem::take(&mut self.coverage);
+        let result = coverage.update(pixels, [width, height], |region, rgba| {
+            if self.atlas.width == width && self.atlas.height == height {
+                upload_texture(
+                    ctx,
+                    Some(&self.atlas),
+                    rgba,
+                    region,
+                    crate::TextureEncoding::Linear,
+                )?;
+                return Ok(());
             }
-        };
-        self.create_srv(ctx.device, &atlas.resource, slot);
-        let old = std::mem::replace(&mut self.atlas, atlas);
-        let old_slot = std::mem::replace(&mut self.atlas_slot, slot);
-        ctx.retire_texture_slot(old.resource, old_slot);
+            let slot = self.take_slot()?;
+            let atlas =
+                match upload_texture(ctx, None, rgba, region, crate::TextureEncoding::Linear) {
+                    Ok(atlas) => atlas,
+                    Err(e) => {
+                        self.free_slots.push(slot);
+                        return Err(e);
+                    }
+                };
+            self.create_srv(ctx.device, &atlas.resource, slot);
+            let old = std::mem::replace(&mut self.atlas, atlas);
+            let old_slot = std::mem::replace(&mut self.atlas_slot, slot);
+            ctx.retire_texture_slot(old.resource, old_slot);
+            Ok(())
+        });
+        self.coverage = coverage;
+        result
+    }
+
+    pub(crate) fn upload_color_atlas(
+        &mut self,
+        ctx: &mut UploadContext,
+        id: TextureId,
+        rgba: &[u8],
+        size: [u32; 2],
+        encoding: crate::TextureEncoding,
+    ) -> Result<(), BackendError> {
+        if let Some(host) = self.host.get_mut(&id.0) {
+            if let Some((_, cache)) = host.color.as_deref_mut().filter(|(mode, _)| {
+                *mode == encoding && size == [host._texture.width, host._texture.height]
+            }) {
+                return cache.update(rgba, size, |region, data| {
+                    upload_texture(ctx, Some(&host._texture), data, region, encoding).map(|_| ())
+                });
+            }
+        }
+        self.add_host_texture_encoded(ctx, id, rgba, size[0], size[1], encoding)?;
+        self.host.get_mut(&id.0).unwrap().color = Some(Box::new((
+            encoding,
+            tacita::rendering::AtlasCache::from_rgba(rgba, size),
+        )));
         Ok(())
     }
 
@@ -288,7 +317,7 @@ impl TextureSet {
             )));
         }
         let slot = self.take_slot()?;
-        let texture = match upload_texture(ctx, None, rgba, width, height, encoding) {
+        let texture = match upload_texture(ctx, None, rgba, [0, 0, width, height], encoding) {
             Ok(texture) => texture,
             Err(e) => {
                 self.free_slots.push(slot);
@@ -299,6 +328,7 @@ impl TextureSet {
         if let Some(old) = self.host.insert(
             id.0,
             HostTexture {
+                color: None,
                 _texture: texture,
                 slot,
             },
@@ -342,8 +372,7 @@ fn upload_texture(
     ctx: &mut UploadContext,
     existing: Option<&Texture>,
     rgba: &[u8],
-    width: u32,
-    height: u32,
+    [x, y, width, height]: [u32; 4],
     encoding: crate::TextureEncoding,
 ) -> Result<Texture, BackendError> {
     let texture = match existing {
@@ -351,7 +380,10 @@ fn upload_texture(
         None => create_texture_resource(ctx.device, width, height, encoding)?,
     };
 
-    let desc = unsafe { texture.GetDesc() };
+    let mut desc = unsafe { texture.GetDesc() };
+    let size = [desc.Width as u32, desc.Height];
+    desc.Width = u64::from(width);
+    desc.Height = height;
     let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
     let mut rows = 0;
     let mut row_bytes = 0;
@@ -417,7 +449,7 @@ fn upload_texture(
                 PlacedFootprint: footprint,
             },
         };
-        list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+        list.CopyTextureRegion(&dst, x, y, 0, &src, None);
         drop(std::mem::ManuallyDrop::into_inner(dst.pResource));
         drop(std::mem::ManuallyDrop::into_inner(src.pResource));
 
@@ -434,8 +466,8 @@ fn upload_texture(
     ctx.retire_recording(allocator, list);
     Ok(Texture {
         resource: texture,
-        width,
-        height,
+        width: size[0],
+        height: size[1],
     })
 }
 

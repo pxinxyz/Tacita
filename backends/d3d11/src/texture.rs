@@ -12,6 +12,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SA
 use crate::BackendError;
 
 struct Texture {
+    color: Option<Box<(crate::TextureEncoding, tacita::rendering::AtlasCache)>>,
     texture: ID3D11Texture2D,
     srv: ID3D11ShaderResourceView,
     width: u32,
@@ -68,6 +69,7 @@ fn create_texture(
     })?;
 
     Ok(Texture {
+        color: None,
         texture,
         srv,
         width,
@@ -75,8 +77,28 @@ fn create_texture(
     })
 }
 
+fn update_region(
+    context: &ID3D11DeviceContext,
+    texture: &ID3D11Texture2D,
+    [x, y, w, h]: [u32; 4],
+    rgba: &[u8],
+) {
+    let region = windows::Win32::Graphics::Direct3D11::D3D11_BOX {
+        left: x,
+        top: y,
+        front: 0,
+        right: x + w,
+        bottom: y + h,
+        back: 1,
+    };
+    unsafe {
+        context.UpdateSubresource(texture, 0, Some(&region), rgba.as_ptr().cast(), w * 4, 0);
+    }
+}
+
 pub(crate) struct TextureSet {
     atlas: Texture,
+    coverage: tacita::rendering::AtlasCache,
     host: HashMap<u64, Texture>,
 }
 
@@ -140,6 +162,7 @@ impl TextureSet {
         self.host.insert(
             id.0,
             Texture {
+                color: None,
                 texture: texture.clone(),
                 srv: crate::compositor::required(srv)?,
                 width: desc.Width,
@@ -160,6 +183,7 @@ impl TextureSet {
         )?;
         Ok(Self {
             atlas,
+            coverage: Default::default(),
             host: HashMap::new(),
         })
     }
@@ -180,31 +204,61 @@ impl TextureSet {
                 pixels.len()
             )));
         }
-        let mut rgba = Vec::with_capacity(expected * 4);
-        for &a in pixels {
-            rgba.extend_from_slice(&[255, 255, 255, a]);
+        self.coverage
+            .update(pixels, [width, height], |region, rgba| {
+                if self.atlas.width == width && self.atlas.height == height {
+                    update_region(context, &self.atlas.texture, region, rgba);
+                } else {
+                    self.atlas = create_texture(
+                        device,
+                        rgba,
+                        width,
+                        height,
+                        D3D11_USAGE_DEFAULT,
+                        crate::TextureEncoding::Linear,
+                    )?;
+                }
+                Ok(())
+            })
+    }
+
+    pub(crate) fn upload_color_atlas(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        id: TextureId,
+        rgba: &[u8],
+        size: [u32; 2],
+        encoding: crate::TextureEncoding,
+    ) -> Result<(), BackendError> {
+        if id == TextureId::FONT || id == TextureId::WHITE {
+            return Err(BackendError::ReservedTextureId(id.0));
         }
-        if self.atlas.width == width && self.atlas.height == height {
-            unsafe {
-                context.UpdateSubresource(
-                    &self.atlas.texture,
-                    0,
-                    None,
-                    rgba.as_ptr().cast(),
-                    width * 4,
-                    0,
-                );
+        if let Some(host) = self.host.get_mut(&id.0) {
+            if let Some((_, cache)) = host
+                .color
+                .as_deref_mut()
+                .filter(|(mode, _)| *mode == encoding && size == [host.width, host.height])
+            {
+                return cache.update(rgba, size, |region, data| {
+                    update_region(context, &host.texture, region, data);
+                    Ok(())
+                });
             }
-        } else {
-            self.atlas = create_texture(
-                device,
-                &rgba,
-                width,
-                height,
-                D3D11_USAGE_DEFAULT,
-                crate::TextureEncoding::Linear,
-            )?;
         }
+        let mut texture = create_texture(
+            device,
+            rgba,
+            size[0],
+            size[1],
+            D3D11_USAGE_DEFAULT,
+            encoding,
+        )?;
+        texture.color = Some(Box::new((
+            encoding,
+            tacita::rendering::AtlasCache::from_rgba(rgba, size),
+        )));
+        self.host.insert(id.0, texture);
         Ok(())
     }
 

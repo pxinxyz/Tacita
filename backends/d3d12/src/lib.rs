@@ -639,7 +639,9 @@ impl D3d12Backend {
         } else {
             TextureEncoding::Linear
         };
-        self.add_host_texture_encoded(id, rgba, w, h, encoding)
+        self.pipeline
+            .upload_host(&mut self.sync, id, rgba, [w, h], encoding, true)
+            .map_err(|e| e.with_device_reason(&self.device))
     }
     pub fn add_host_texture_encoded(
         &mut self,

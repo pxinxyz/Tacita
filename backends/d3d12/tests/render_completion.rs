@@ -743,3 +743,34 @@ fn batched_frames_preserve_draw_order_and_flush_successful_prefixes() {
         assert_eq!(pixel(&data, 32, 32), [frame, 3, 231, 255]);
     }
 }
+
+#[test]
+fn sparse_font_changes_preserve_unchanged_texels() {
+    let mut h = Harness::new();
+    let mut pixels = [0u8; 35];
+    pixels[1] = 255;
+    h.backend.upload_atlas(&pixels, 7, 5).unwrap();
+    pixels[10] = 255;
+    pixels[23] = 255;
+    h.backend.upload_atlas(&pixels, 7, 5).unwrap();
+    let before = h.backend.sync().last_signaled_value();
+    h.backend.upload_atlas(&pixels, 7, 5).unwrap();
+    assert_eq!(h.backend.sync().last_signaled_value(), before);
+    let (mut vertices, indices, commands) = full_quad(TextureId::FONT);
+    for index in [1, 10, 23, 11, 34] {
+        for v in &mut vertices {
+            v.col = [255; 4];
+            v.uv = [
+                (index % 7) as f32 / 7. + 0.5 / 7.,
+                (index / 7) as f32 / 5. + 0.5 / 5.,
+            ];
+        }
+        let data = h.render(&DrawData {
+            vertices: &vertices,
+            indices: &indices,
+            commands: &commands,
+            effects: &[],
+        });
+        assert_eq!(pixel(&data, 32, 32)[0], pixels[index]);
+    }
+}

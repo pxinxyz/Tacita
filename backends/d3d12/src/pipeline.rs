@@ -478,6 +478,18 @@ impl Pipeline {
         height: u32,
         encoding: crate::TextureEncoding,
     ) -> Result<(), BackendError> {
+        self.upload_host(sync, id, rgba, [width, height], encoding, false)
+    }
+
+    pub(crate) fn upload_host(
+        &mut self,
+        sync: &mut FrameSync,
+        id: TextureId,
+        rgba: &[u8],
+        [width, height]: [u32; 2],
+        encoding: crate::TextureEncoding,
+        color: bool,
+    ) -> Result<(), BackendError> {
         self.sweep_retirements(sync)?;
         let mut ctx = UploadContext {
             device: &self.device,
@@ -486,8 +498,13 @@ impl Pipeline {
             transfers: &mut self.transfers,
             retired: &mut self.retired,
         };
-        self.textures
-            .add_host_texture_encoded(&mut ctx, id, rgba, width, height, encoding)?;
+        if color {
+            self.textures
+                .upload_color_atlas(&mut ctx, id, rgba, [width, height], encoding)?;
+        } else {
+            self.textures
+                .add_host_texture_encoded(&mut ctx, id, rgba, width, height, encoding)?;
+        }
         self.filters
             .set(id, tacita::rendering::TextureSampling::Nearest);
         self.texture_alpha.retain(|(key, _)| *key != id);

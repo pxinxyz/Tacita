@@ -284,7 +284,18 @@ impl D3d11Backend {
         } else {
             TextureEncoding::Linear
         };
-        self.add_host_texture_encoded(id, rgba, w, h, encoding)
+        self.textures.upload_color_atlas(
+            &self.device,
+            &self.context,
+            id,
+            rgba,
+            [w, h],
+            encoding,
+        )?;
+        self.filters
+            .set(id, tacita::rendering::TextureSampling::Nearest);
+        self.texture_alpha.retain(|(key, _)| *key != id);
+        Ok(())
     }
     pub fn add_host_texture_encoded(
         &mut self,

@@ -467,3 +467,32 @@ fn procedural_glow_matches_at_equal_logical_sample_positions() {
     assert!(pixel(&native, 14, 6)[0].abs_diff(80) <= 1);
     assert_eq!(pixel(&native, 19, 6)[0], 0);
 }
+
+#[test]
+fn sparse_font_changes_preserve_unchanged_texels() {
+    let mut h = Harness::new();
+    let mut pixels = [0u8; 35];
+    pixels[1] = 255;
+    h.backend.upload_atlas(&pixels, 7, 5).unwrap();
+    pixels[10] = 255;
+    pixels[23] = 255;
+    h.backend.upload_atlas(&pixels, 7, 5).unwrap();
+
+    let (mut vertices, indices, commands) = full_quad(TextureId::FONT);
+    for index in [1, 10, 23, 11, 34] {
+        for v in &mut vertices {
+            v.col = [255; 4];
+            v.uv = [
+                (index % 7) as f32 / 7. + 0.5 / 7.,
+                (index / 7) as f32 / 5. + 0.5 / 5.,
+            ];
+        }
+        let data = h.render(&DrawData {
+            vertices: &vertices,
+            indices: &indices,
+            commands: &commands,
+            effects: &[],
+        });
+        assert_eq!(pixel(&data, 32, 32)[0], pixels[index]);
+    }
+}
