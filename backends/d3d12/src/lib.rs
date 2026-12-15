@@ -580,17 +580,7 @@ impl D3d12Backend {
         rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
         viewport_size: [f32; 2],
     ) -> Result<(), BackendError> {
-        let resource = unsafe { target.GetDesc() }.Format;
-        self.render_to_view(
-            draw_data,
-            rtv,
-            viewport_size,
-            TargetFormat::resolve(
-                resource,
-                TargetFormat::infer(resource, self.color_mode),
-                self.color_mode,
-            )?,
-        )
+        self.render_to_view(draw_data, target, rtv, None, viewport_size)
     }
 
     pub fn render_with_format(
@@ -601,22 +591,58 @@ impl D3d12Backend {
         view_format: DXGI_FORMAT,
         viewport_size: [f32; 2],
     ) -> Result<(), BackendError> {
-        let resource = unsafe { target.GetDesc() }.Format;
-        self.render_to_view(
-            draw_data,
-            rtv,
-            viewport_size,
-            TargetFormat::resolve(resource, view_format, self.color_mode)?,
-        )
+        self.render_to_view(draw_data, target, rtv, Some(view_format), viewport_size)
     }
 
     fn render_to_view(
         &mut self,
         draw_data: &DrawData,
+        target: &ID3D12Resource,
         rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
+        view_format: Option<DXGI_FORMAT>,
         viewport_size: [f32; 2],
-        target_format: TargetFormat,
     ) -> Result<(), BackendError> {
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+        };
+        let desc = unsafe { target.GetDesc() };
+        let view = view_format.unwrap_or_else(|| TargetFormat::infer(desc.Format, self.color_mode));
+        let target_format = TargetFormat::resolve(desc.Format, view, self.color_mode)?;
+        if rtv.ptr == 0
+            || desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+            || !desc.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
+            || desc.DepthOrArraySize != 1
+            || desc.MipLevels != 1
+        {
+            return Err(BackendError::InvalidTextureData(
+                "rendering requires a non-null RTV and a single-mip, single-layer 2D render target"
+                    .into(),
+            ));
+        }
+        if desc.SampleDesc.Count != self.sample_count || desc.SampleDesc.Quality != 0 {
+            return Err(BackendError::InvalidTextureData(format!(
+                "render target uses {} samples at quality {}, expected {} at quality 0",
+                desc.SampleDesc.Count, desc.SampleDesc.Quality, self.sample_count
+            )));
+        }
+        let size = [desc.Width as u32, desc.Height];
+        if viewport_size
+            .iter()
+            .zip(size)
+            .any(|(&v, limit)| !v.is_finite() || v < 0. || v > limit as f32)
+        {
+            return Err(BackendError::InvalidTextureData(
+                "viewport outside render target".into(),
+            ));
+        }
+        let mut owner: Option<Device> = None;
+        unsafe { target.GetDevice(&mut owner) }
+            .map_err(|e| BackendError::TextureCreation(e).with_device_reason(&self.device))?;
+        if owner.as_ref() != Some(&self.device) {
+            return Err(BackendError::InvalidTextureData(
+                "render target device mismatch".into(),
+            ));
+        }
         self.pipeline
             .render(
                 &mut self.sync,
@@ -625,6 +651,7 @@ impl D3d12Backend {
                 viewport_size,
                 pipeline::RenderOptions {
                     target_format,
+                    attachment_size: Some(size),
                     scale_factor: self.scale_factor,
                     sample_count: self.sample_count,
                     ..Default::default()

@@ -1,8 +1,6 @@
 use super::*;
 use windows::core::Interface;
-use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Texture2D, D3D11_INPUT_PER_INSTANCE_DATA, D3D11_TEXTURE2D_DESC,
-};
+use windows::Win32::Graphics::Direct3D11::D3D11_INPUT_PER_INSTANCE_DATA;
 
 impl D3d11Backend {
     pub fn set_draw_optimization(&mut self, options: DrawOptimization) {
@@ -112,7 +110,18 @@ impl D3d11Backend {
     }
 }
 
-pub(super) fn target_samples(target: &ID3D11RenderTargetView) -> Result<u32, BackendError> {
+pub(super) fn target_layout(
+    device: &Device,
+    target: &ID3D11RenderTargetView,
+    viewport: [f32; 2],
+    stencil: bool,
+) -> Result<([u32; 2], u32), BackendError> {
+    use windows::Win32::Graphics::Direct3D11::*;
+    if unsafe { target.GetDevice() }.map_err(BackendError::TextureCreation)? != *device {
+        return Err(BackendError::InvalidTextureData(
+            "render target device mismatch".into(),
+        ));
+    }
     let texture: ID3D11Texture2D = unsafe { target.GetResource() }
         .map_err(BackendError::TextureCreation)?
         .cast()
@@ -121,7 +130,44 @@ pub(super) fn target_samples(target: &ID3D11RenderTargetView) -> Result<u32, Bac
     unsafe {
         texture.GetDesc(&mut desc);
     }
-    Ok(desc.SampleDesc.Count)
+    let mut view = D3D11_RENDER_TARGET_VIEW_DESC::default();
+    unsafe { target.GetDesc(&mut view) };
+    let (mip, layers) = unsafe {
+        match view.ViewDimension {
+            D3D11_RTV_DIMENSION_TEXTURE2D => (view.Anonymous.Texture2D.MipSlice, 1),
+            D3D11_RTV_DIMENSION_TEXTURE2DMS => (0, 1),
+            D3D11_RTV_DIMENSION_TEXTURE2DARRAY => (
+                view.Anonymous.Texture2DArray.MipSlice,
+                view.Anonymous.Texture2DArray.ArraySize,
+            ),
+            D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY => (0, view.Anonymous.Texture2DMSArray.ArraySize),
+            _ => {
+                return Err(BackendError::InvalidTextureData(
+                    "expected a 2D render target".into(),
+                ))
+            }
+        }
+    };
+    let size = [(desc.Width >> mip).max(1), (desc.Height >> mip).max(1)];
+    if viewport
+        .iter()
+        .zip(size)
+        .any(|(&v, limit)| !v.is_finite() || v < 0. || v > limit as f32)
+    {
+        return Err(BackendError::InvalidTextureData(
+            "viewport outside render target".into(),
+        ));
+    }
+    if stencil
+        && (layers != 1
+            || desc.SampleDesc.Quality != 0
+            || !tacita::rendering::valid_sample_count(desc.SampleDesc.Count))
+    {
+        return Err(BackendError::InvalidTextureData(
+            "incompatible stencil attachment".into(),
+        ));
+    }
+    Ok((size, desc.SampleDesc.Count))
 }
 pub(super) fn quad_shader(
     device: &Device,

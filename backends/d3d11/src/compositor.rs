@@ -354,6 +354,16 @@ impl RenderTexture {
         }
         let format = rgba8(mode);
         if samples > 1
+            && unsafe { backend.device.CheckFormatSupport(format) }
+                .map_err(BackendError::TextureCreation)?
+                & D3D11_FORMAT_SUPPORT_MULTISAMPLE_RESOLVE.0 as u32
+                == 0
+        {
+            return Err(BackendError::InvalidTextureData(
+                "unsupported multisample resolve format".into(),
+            ));
+        }
+        if samples > 1
             && (unsafe {
                 backend
                     .device

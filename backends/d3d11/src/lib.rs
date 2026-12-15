@@ -309,7 +309,10 @@ impl D3d11Backend {
         viewport_size: [f32; 2],
     ) -> Result<(), BackendError> {
         let [width, height] = viewport_size;
-        if width <= 0.0 || height <= 0.0 || draw_data.vertices.is_empty() {
+        let stencil_active = draw_data.effects.iter().any(|e| e.stencil != [0; 2]);
+        let (attachment_size, samples) =
+            rendering_options::target_layout(&self.device, target, viewport_size, stencil_active)?;
+        if width == 0.0 || height == 0.0 || draw_data.vertices.is_empty() {
             return Ok(());
         }
 
@@ -351,13 +354,11 @@ impl D3d11Backend {
         self.stats.draw_calls = 0;
         self.timer.begin(&self.context);
         let result = (|| {
-            let stencil_active = draw_data.effects.iter().any(|e| e.stencil != [0; 2]);
             if stencil_active {
-                let view = self.pipeline.stencil.view(
-                    &self.device,
-                    [width.ceil() as u32, height.ceil() as u32],
-                    rendering_options::target_samples(target)?,
-                )?;
+                let view = self
+                    .pipeline
+                    .stencil
+                    .view(&self.device, attachment_size, samples)?;
                 unsafe {
                     self.context.ClearDepthStencilView(
                         &view,

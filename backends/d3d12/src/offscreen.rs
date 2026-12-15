@@ -42,6 +42,11 @@ impl OffscreenTarget {
         format: DXGI_FORMAT,
     ) -> Result<Self, BackendError> {
         crate::TargetFormat::resolve(format, format, crate::ColorMode::Legacy)?;
+        if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
+            return Err(BackendError::InvalidTextureData(
+                "invalid offscreen target dimensions".into(),
+            ));
+        }
         unsafe { device.GetDeviceRemovedReason() }.map_err(BackendError::DeviceRemoved)?;
         let texture_desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,

@@ -18,6 +18,11 @@ pub struct OffscreenTarget {
 
 impl OffscreenTarget {
     pub fn new(device: &Device, width: u32, height: u32) -> Result<Self, BackendError> {
+        if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
+            return Err(BackendError::InvalidTextureData(
+                "invalid offscreen target dimensions".into(),
+            ));
+        }
         let mut desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,

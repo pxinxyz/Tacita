@@ -939,6 +939,13 @@ fn stencil_push_pop_uses_rounded_contours_and_leaves_later_content_unclipped() {
         [0, 255, 0, 255],
         "pop restores unrestricted draws"
     );
+    target.clear(&queue, backend.sync_mut(), [0.; 4]).unwrap();
+    backend
+        .render(&draw, target.resource(), target.rtv(), [40., 40.])
+        .unwrap();
+    let pixels = target.readback(&queue, backend.sync_mut()).unwrap();
+    assert_eq!(px(&pixels, 32, 32), [255, 0, 0, 255]);
+    assert_eq!(px(&pixels, 45, 32), [0; 4]);
 }
 
 #[test]

@@ -391,6 +391,66 @@ fn shader_replacement_is_atomic_and_changes_pixels_without_replacing_textures() 
     assert_eq!(h.render(&draw), expected);
 }
 #[test]
+fn incompatible_host_targets_fail_before_submission() {
+    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+    use windows::Win32::Graphics::Direct3D12::D3D12CreateDevice;
+    use windows::Win32::Graphics::Dxgi::{
+        Common::DXGI_FORMAT_B8G8R8A8_UNORM, CreateDXGIFactory2, IDXGIAdapter, IDXGIFactory4,
+    };
+    let mut h = Harness::new();
+    let (vertices, indices, commands) = full_quad(TextureId::WHITE);
+    let draw = DrawData {
+        vertices: &vertices,
+        indices: &indices,
+        commands: &commands,
+        effects: &[],
+    };
+    let target = h.target.resource();
+    let rtv = h.target.rtv();
+    let last = h.backend.sync().last_signaled_value();
+    for bad in [
+        [f32::NAN, 32.],
+        [32., f32::INFINITY],
+        [65., 64.],
+        [32., -1.],
+    ] {
+        assert!(h.backend.render(&draw, target, rtv, bad).is_err());
+    }
+    assert!(OffscreenTarget::new(h.backend.device(), 0, 64).is_err());
+    assert!(OffscreenTarget::new(h.backend.device(), 16385, 64).is_err());
+    assert!(h
+        .backend
+        .render(&draw, target, Default::default(), [64.; 2])
+        .is_err());
+    assert!(h
+        .backend
+        .render_with_format(&draw, target, rtv, DXGI_FORMAT_B8G8R8A8_UNORM, [64.; 2])
+        .is_err());
+    let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory2(Default::default()) }.unwrap();
+    let warp: IDXGIAdapter = unsafe { factory.EnumWarpAdapter() }.unwrap();
+    let mut other = None;
+    unsafe { D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut other) }.unwrap();
+    let other = other.unwrap();
+    if &other != h.backend.device() {
+        let foreign = OffscreenTarget::new(&other, 64, 64).unwrap();
+        assert!(h
+            .backend
+            .render(&draw, foreign.resource(), foreign.rtv(), [64.; 2])
+            .is_err());
+    }
+    assert!(h.backend.set_sample_count(3).is_err());
+    assert_eq!(h.backend.sample_count(), 1);
+    let supported = [2, 4, 8]
+        .into_iter()
+        .find(|n| h.backend.set_sample_count(*n).is_ok());
+    assert!(supported.is_some());
+    assert!(h.backend.render(&draw, target, rtv, [64.; 2]).is_err());
+    assert_eq!(last, h.backend.sync().last_signaled_value());
+    h.backend.set_sample_count(1).unwrap();
+    h.render(&draw);
+}
+
+#[test]
 fn multisample_resolve_preserves_stencil_and_creates_fractional_geometry_edges() {
     let mut h = Harness::new();
     assert!(RenderTexture::new_multisampled(

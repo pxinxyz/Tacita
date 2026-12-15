@@ -298,6 +298,28 @@ impl RenderTexture {
             .ensure_raster(samples, target_format)
             .map_err(|e| e.with_device_reason(&backend.device))?;
         let format = target_format.view;
+        if samples > 1 {
+            let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+                Format: format,
+                ..Default::default()
+            };
+            unsafe {
+                backend.device.CheckFeatureSupport(
+                    D3D12_FEATURE_FORMAT_SUPPORT,
+                    (&mut support as *mut D3D12_FEATURE_DATA_FORMAT_SUPPORT).cast(),
+                    core::mem::size_of_val(&support) as u32,
+                )
+            }
+            .map_err(|e| BackendError::TextureCreation(e).with_device_reason(&backend.device))?;
+            if !support
+                .Support1
+                .contains(D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RESOLVE)
+            {
+                return Err(BackendError::InvalidTextureData(
+                    "unsupported multisample resolve format".into(),
+                ));
+            }
+        }
         let target = Target::new(&backend.device, size, format, false)?;
         let multisampled = if samples > 1 {
             Some(Target::new_samples(
@@ -370,6 +392,7 @@ impl RenderTexture {
                 crate::pipeline::RenderOptions {
                     sampled: Some(&self.multisampled.as_ref().unwrap_or(&self.target).resource),
                     clear: Some(clear),
+                    attachment_size: Some(self.target.size),
                     scale_factor: backend.scale_factor,
                     sample_count: self.multisampled.as_ref().map_or(1, |t| t.samples),
                     resolve: self

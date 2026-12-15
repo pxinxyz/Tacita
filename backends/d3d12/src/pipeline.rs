@@ -189,6 +189,7 @@ pub(crate) struct RenderOptions<'a> {
     pub sampled: Option<&'a ID3D12Resource>,
     pub clear: Option<[f32; 4]>,
     pub target_format: TargetFormat,
+    pub attachment_size: Option<[u32; 2]>,
     pub scale_factor: f32,
     pub sample_count: u32,
     pub resolve: Option<(
@@ -223,6 +224,7 @@ impl Default for RenderOptions<'_> {
             sampled: None,
             clear: None,
             target_format: TargetFormat::rgba8(crate::ColorMode::Legacy),
+            attachment_size: None,
             scale_factor: 1.,
             sample_count: 1,
             resolve: None,
@@ -532,6 +534,7 @@ impl Pipeline {
             sampled: sampled_target,
             clear,
             target_format,
+            attachment_size,
             scale_factor,
             sample_count,
             resolve,
@@ -579,14 +582,16 @@ impl Pipeline {
         let states = &self.rasters[raster];
         let slot = &mut self.slots[slot_index];
         let stencil_active = draw_data.effects.iter().any(|e| e.stencil != [0; 2]);
+        let stencil_size = attachment_size.unwrap_or([width.ceil() as u32, height.ceil() as u32]);
         if stencil_active
-            && slot.stencil.as_ref().is_none_or(|t| {
-                t.size != [width.ceil() as u32, height.ceil() as u32] || t.samples != sample_count
-            })
+            && slot
+                .stencil
+                .as_ref()
+                .is_none_or(|t| t.size != stencil_size || t.samples != sample_count)
         {
             slot.stencil = Some(crate::compositor::Target::new_samples(
                 &self.device,
-                [width.ceil() as u32, height.ceil() as u32],
+                stencil_size,
                 DXGI_FORMAT_D24_UNORM_S8_UINT,
                 true,
                 sample_count,
