@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
 
-use crate::pipeline::{Retired, RetiredKind, UploadRing};
+use crate::pipeline::{Retired, RetiredKind};
 use crate::{expect_resource, record_transition_barrier, BackendError, Device, FrameSync, Queue};
 
 const FIRST_HOST_SLOT: u32 = 1;
@@ -41,13 +41,6 @@ pub(crate) struct UploadContext<'a> {
 }
 
 impl UploadContext<'_> {
-    fn retire_resource(&mut self, resource: ID3D12Resource) {
-        self.retired.push_back(Retired {
-            fence: self.sync.retirement_fence(),
-            kind: RetiredKind::Resource(resource),
-        });
-    }
-
     fn retire_recording(
         &mut self,
         allocator: ID3D12CommandAllocator,
@@ -385,9 +378,12 @@ fn upload_texture(
         ));
     }
     let row_pitch = footprint.Footprint.RowPitch as usize;
-    let staging = UploadRing::new(ctx.device, total_bytes)?;
-
     let (allocator, list) = ctx.transfers.acquire(ctx.device)?;
+    let (page, offset) =
+        ctx.transfers
+            .stage(ctx.device, total_bytes, ctx.sync.retirement_fence())?;
+    footprint.Offset += offset;
+    let staging = &page.ring;
     unsafe {
         for (row, bytes) in rgba.chunks_exact(row_bytes as usize).enumerate() {
             std::ptr::copy_nonoverlapping(
@@ -434,8 +430,7 @@ fn upload_texture(
         list.Close()
             .map_err(|e| BackendError::CommandRecording("command list close", e))?;
     }
-    ctx.sync.submit(ctx.queue, list.clone().into())?;
-    ctx.retire_resource(staging.buffer);
+    page.fence = ctx.sync.submit(ctx.queue, list.clone().into())?;
     ctx.retire_recording(allocator, list);
     Ok(Texture {
         resource: texture,

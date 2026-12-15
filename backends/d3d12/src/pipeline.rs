@@ -144,12 +144,84 @@ impl UploadRing {
 
 const MAX_IDLE_RECORDINGS: usize = 32;
 
+const MAX_IDLE_PAGES: usize = 8;
+const MAX_IDLE_BYTES: u64 = 32 * 1024 * 1024;
+
+pub(crate) struct StagingPage {
+    pub(crate) ring: UploadRing,
+    pub(crate) fence: u64,
+    used: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct TransferPool {
+    pages: std::collections::VecDeque<StagingPage>,
+    idle: Vec<UploadRing>,
+    allocations: u64,
+    reuses: u64,
     recordings: Vec<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)>,
 }
 
 impl TransferPool {
+    fn collect(&mut self, completed: u64) {
+        while self.pages.front().is_some_and(|p| p.fence <= completed) {
+            let page = self.pages.pop_front().unwrap();
+            if self.idle.len() < MAX_IDLE_PAGES
+                && self.idle_bytes() + page.ring.capacity <= MAX_IDLE_BYTES
+            {
+                self.idle.push(page.ring);
+            }
+        }
+    }
+
+    fn idle_bytes(&self) -> u64 {
+        self.idle.iter().map(|r| r.capacity).sum()
+    }
+
+    pub(crate) fn stage(
+        &mut self,
+        device: &Device,
+        size: u64,
+        fence: u64,
+    ) -> Result<(&mut StagingPage, u64), BackendError> {
+        let alignment =
+            u64::from(windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+        let offset = self
+            .pages
+            .back()
+            .map(|p| p.used.next_multiple_of(alignment))
+            .unwrap_or(0);
+        if self
+            .pages
+            .back()
+            .is_some_and(|p| p.ring.capacity.saturating_sub(offset) >= size)
+        {
+            let page = self.pages.back_mut().unwrap();
+            page.used = offset + size;
+            return Ok((page, offset));
+        }
+        let ring = if let Some((index, _)) = self
+            .idle
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.capacity >= size)
+            .min_by_key(|(_, r)| r.capacity)
+        {
+            self.reuses += 1;
+            self.idle.swap_remove(index)
+        } else {
+            let ring = UploadRing::new(device, size.next_multiple_of(65536))?;
+            self.allocations += 1;
+            ring
+        };
+        self.pages.push_back(StagingPage {
+            ring,
+            fence,
+            used: size,
+        });
+        Ok((self.pages.back_mut().unwrap(), 0))
+    }
+
     pub(crate) fn acquire(
         &mut self,
         device: &Device,
@@ -332,7 +404,10 @@ impl Pipeline {
         let mut stats = self.stats;
         stats.upload_capacity = self.slots.iter().map(|s| s.ring.capacity).sum::<u64>();
         stats.pool_bytes = self.free_rings.iter().map(|s| s.capacity).sum();
-        stats.pool_entries = self.free_rings.len() as u64;
+        stats.pool_entries = (self.free_rings.len() + self.transfers.idle.len()) as u64;
+        stats.pool_bytes += self.transfers.idle_bytes();
+        stats.allocations += self.transfers.allocations;
+        stats.reuses += self.transfers.reuses;
         stats
     }
     pub(crate) fn reserve_upload_capacity(&mut self, bytes: u64) -> Result<(), BackendError> {
@@ -356,6 +431,7 @@ impl Pipeline {
     }
     pub(crate) fn trim_upload_pool(&mut self) {
         self.free_rings.clear();
+        self.transfers.idle.clear();
     }
 
     pub(crate) fn upload_atlas(
@@ -528,6 +604,7 @@ impl Pipeline {
 
     fn sweep_retirements(&mut self, sync: &FrameSync) -> Result<(), BackendError> {
         let completed = sync.completed_value()?;
+        self.transfers.collect(completed);
         while self
             .retired
             .front()
@@ -556,7 +633,7 @@ impl Pipeline {
     }
 
     pub(crate) fn retirement_queue_len(&self) -> usize {
-        self.retired.len()
+        self.retired.len() + self.transfers.pages.len()
     }
 
     pub(crate) fn full_idle_wait_count(&self) -> u64 {
@@ -1304,4 +1381,35 @@ fn transfer_recordings_are_shared_only_after_completion() {
     backend.sync_mut().signal_and_wait(&queue).unwrap();
     backend.pipeline.sweep_retirements(&backend.sync).unwrap();
     assert!(backend.pipeline.transfers.recordings.contains(&uploaded));
+}
+
+#[cfg(test)]
+#[test]
+fn staging_suballocates_aligned_ranges_and_recycles_completed_pages() {
+    let (mut backend, _, queue) = crate::D3d12Backend::create_device().unwrap();
+    backend.sync_mut().signal_and_wait(&queue).unwrap();
+    backend.pipeline.sweep_retirements(&backend.sync).unwrap();
+    backend.trim_upload_pool();
+    let before = backend.pipeline.transfers.allocations;
+    for _ in 0..3 {
+        backend
+            .record_frame(|b| {
+                for id in 2..10 {
+                    b.add_host_texture(TextureId(id), &[id as u8; 60], 5, 3)?;
+                }
+                let pages = &b.pipeline.transfers.pages;
+                assert_eq!(pages.len(), 1);
+                assert_eq!(pages[0].used, 7 * 1024 + 2 * 256 + 20);
+                b.trim_upload_pool();
+                assert_eq!(b.pipeline.transfers.pages.len(), 1);
+                Ok(())
+            })
+            .unwrap();
+        backend.sync_mut().signal_and_wait(&queue).unwrap();
+        backend.pipeline.sweep_retirements(&backend.sync).unwrap();
+        assert_eq!(backend.pipeline.transfers.allocations, before + 1);
+        assert_eq!(backend.stats().pool_bytes, 65536);
+    }
+    backend.trim_upload_pool();
+    assert_eq!(backend.stats().pool_bytes, 0);
 }
