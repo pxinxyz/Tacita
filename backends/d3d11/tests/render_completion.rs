@@ -370,3 +370,49 @@ fn multisample_resolve_preserves_stencil_and_creates_fractional_geometry_edges()
         "device must support at least one multisample color/stencil pair"
     );
 }
+
+#[test]
+fn analytic_strokes_keep_fractional_ink_and_blend_crossings_once() {
+    let mut h = Harness::new();
+    let (mut vertices, indices, mut commands) = full_quad(TextureId::WHITE);
+    for v in &mut vertices {
+        v.col = [255, 255, 255, 128];
+    }
+    commands[0].effects = 1;
+    let mut render = |rect, radii, parameters| {
+        let effects = [DrawEffects {
+            sdf: SdfShape {
+                rect,
+                radii,
+                parameters,
+                light: [0., 0., 0., 1.],
+            },
+            ..Default::default()
+        }];
+        h.render(&DrawData {
+            vertices: &vertices,
+            indices: &indices,
+            commands: &commands,
+            effects: &effects,
+        })
+    };
+    let line = render([8., 20.5, 54., 20.5], [0.; 4], [6., 0.5, 0., 0.]);
+    assert!(pixel(&line, 30, 20)[0].abs_diff(64) <= 1);
+    let arc = render(
+        [32.5, 32.5, 16.25, 15.75],
+        [1., 0., 0., 1.],
+        [7., 1., 0., 0.],
+    );
+    assert!(pixel(&arc, 32, 48)[0].abs_diff(32) <= 1);
+    assert_eq!(pixel(&arc, 16, 32)[0], 0);
+    let curve = render(
+        [8., 32.5, 24., 16.5],
+        [40., 16.5, 56., 32.5],
+        [8., 2., 2., 0.],
+    );
+    assert_eq!(pixel(&curve, 32, 20)[0], 128);
+    let crossing = render([8., 8., 56., 56.], [56., 8., 8., 56.], [9., 6., 4., 2.]);
+    assert_eq!(pixel(&crossing, 32, 32)[0], 128);
+    assert_eq!(pixel(&crossing, 6, 8)[0], 128);
+    assert_eq!(pixel(&crossing, 4, 8)[0], 0);
+}

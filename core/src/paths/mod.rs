@@ -194,6 +194,16 @@ impl DrawList {
             if scratch.points.len() < 2 || style.width == 0. || color[3] == 0 {
                 return Ok(());
             }
+            if raster.aa
+                && draw.analytic_coverage
+                && dash.is_none()
+                && scratch.points.len() <= 5
+                && (!closed || scratch.points.len() >= 3)
+                && (style.join == LineJoin::Round || scratch.points.len() == 2)
+            {
+                stroke::round_union(draw, &scratch.points, closed, style, color);
+                return Ok(());
+            }
             stroke::prepare(scratch, closed, style, dash, raster)?;
             stroke::emit(draw, scratch, color);
             Ok(())

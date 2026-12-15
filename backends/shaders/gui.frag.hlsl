@@ -122,6 +122,34 @@ float primitiveCoverage(float2 pos, float aa) {
         }
         return alpha;
     }
+    if (mode>8.5) {
+        float2 points[5] = {r.xy,r.zw,q.xy,q.zw,sdfLight.xy};
+        int count = clamp(int(sdfParameters.z),2,5);
+        bool closed = sdfLight.z>0.5;
+        float cap = sdfParameters.w;
+        int steps = closed ? count : count-1;
+        float alpha = 0.0;
+        [loop] for (int k=0; k<steps; k++) {
+            float2 axis = points[(k+1)%count]-points[k];
+            float len = max(length(axis),0.000001);
+            float2 dir = axis/len;
+            float2 local = pos-points[k];
+            float along = dot(local,dir);
+            float across = dot(local,float2(-dir.y,dir.x));
+            bool startFlat = !closed && k==0 && cap<1.5;
+            bool endFlat = !closed && k==steps-1 && cap<1.5;
+            float extra = cap>0.5 ? width*0.5 : 0.0;
+            float past = 0.0;
+            float edge = 1.0;
+            if (startFlat) {edge=saturate(0.5+(along+extra)/aa);}
+            else {past=max(-along,0.0);}
+            if (endFlat) {edge=min(edge,saturate(0.5+(len+extra-along)/aa));}
+            else {past=max(past,along-len);}
+            if (startFlat && endFlat) {edge=strokeBand(along-len*0.5,len+2.0*extra,aa);}
+            alpha=max(alpha,edge*strokeBand(length(float2(across,past)),width,aa));
+        }
+        return alpha;
+    }
     float2 d = r.xy-pos;
     float2 c = 3.0*(r.zw-r.xy);
     float2 b = 3.0*(q.xy-r.zw)-c;

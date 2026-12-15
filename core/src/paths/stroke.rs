@@ -71,12 +71,15 @@ fn push_section(out: &mut Vec<Section>, value: Section) -> Result<(), PathError>
 fn join(
     out: &mut Vec<Section>,
     point: [f32; 2],
-    before: [f32; 2],
-    after: [f32; 2],
+    incoming: [f32; 2],
+    outgoing: [f32; 2],
     style: StrokeStyle,
     fringe: f32,
     scale: f32,
 ) -> Result<(), PathError> {
+    let before = unit(incoming);
+    let after = unit(outgoing);
+    let available = length(incoming).min(length(outgoing)) * 0.5;
     let n0 = normal(before);
     let n1 = normal(after);
     let turn = cross(before, after);
@@ -87,12 +90,20 @@ fn join(
     }
     let bisector = unit(add(n0, n1));
     let factor = 1. / dot(bisector, n1).max(0.000001);
-    if turn.abs() < 0.000001 || (style.join == LineJoin::Miter && factor <= style.miter_limit) {
+    let reach = dot(bisector, before).abs() * (radius + fringe);
+    let safe_factor = if reach > 0. {
+        (available / reach).min(factor)
+    } else {
+        factor
+    };
+    if turn.abs() < 0.000001
+        || (style.join == LineJoin::Miter && factor <= style.miter_limit && factor <= safe_factor)
+    {
         let miter = mul(bisector, factor);
         return push_section(out, section(point, miter, mul(miter, -1.), radius, fringe));
     }
     let outer_sign = if turn > 0. { -1. } else { 1. };
-    let inner = mul(bisector, -outer_sign * factor.min(64.));
+    let inner = mul(bisector, -outer_sign * safe_factor);
     let first = mul(n0, outer_sign);
     let last = mul(n1, outer_sign);
     let start = angle(first);
@@ -174,11 +185,8 @@ fn build_run(
             }
             push_section(sections, s)?;
         } else {
-            let before = unit(sub(
-                points[i],
-                points[(i + points.len() - 1) % points.len()],
-            ));
-            let after = unit(sub(points[(i + 1) % points.len()], points[i]));
+            let before = sub(points[i], points[(i + points.len() - 1) % points.len()]);
+            let after = sub(points[(i + 1) % points.len()], points[i]);
             join(sections, points[i], before, after, style, fringe, scale)?;
         }
     }
@@ -386,6 +394,42 @@ fn round_cap(
         last = next;
     }
 }
+pub(super) fn round_union(
+    draw: &mut DrawList,
+    points: &[[f32; 2]],
+    closed: bool,
+    style: StrokeStyle,
+    color: [u8; 4],
+) {
+    let mut coords = [points[0]; 5];
+    coords[..points.len()].copy_from_slice(points);
+    let mut lo = points[0];
+    let mut hi = lo;
+    for p in points {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let [[ax, ay], [bx, by], [cx, cy], [dx, dy], [ex, ey]] = coords;
+    let prev = draw.effects_state();
+    let sdf = crate::effects::SdfShape {
+        rect: [ax, ay, bx, by],
+        radii: [cx, cy, dx, dy],
+        parameters: [
+            9.,
+            style.width,
+            points.len() as f32,
+            style.cap as u32 as f32,
+        ],
+        light: [ex, ey, if closed { 1. } else { 0. }, 1.],
+    };
+    let pad = style.width * 0.71 + 1. / draw.raster_scale;
+    draw.set_effects(crate::effects::DrawEffects { sdf, ..prev });
+    draw.add_filled_rect(lo.map(|v| v - pad), hi.map(|v| v + pad), color);
+    draw.set_effects(prev);
+}
+
 pub(super) fn emit(draw: &mut DrawList, scratch: &PathScratch, color: [u8; 4]) {
     for run in &scratch.meshes {
         let sections = &scratch.sections[run.sections.clone()];

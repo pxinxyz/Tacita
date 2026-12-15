@@ -335,3 +335,41 @@ fn aa_has_finite_coverage_and_leaves_solid_stroke_area_unchanged() {
         .iter()
         .all(|v| v.pos.iter().all(|p| p.is_finite())));
 }
+
+#[test]
+fn sharp_short_turns_stay_local_and_round_crossings_emit_one_quad() {
+    let mut draw = DrawList::new();
+    let style = StrokeStyle {
+        width: 8.,
+        join: LineJoin::Round,
+        ..Default::default()
+    };
+    draw.path_stroke(
+        &[[0., 0.], [1., 0.], [0., 0.01]],
+        false,
+        style,
+        None,
+        [255; 4],
+        raster(true),
+    )
+    .unwrap();
+    assert!(draw
+        .as_draw_data()
+        .vertices
+        .iter()
+        .all(|v| v.pos.iter().all(|p| p.abs() < 7.)));
+    draw.clear();
+    draw.analytic_coverage = true;
+    draw.path_stroke(
+        &[[0., 0.], [40., 40.], [40., 0.], [0., 40.]],
+        false,
+        style,
+        None,
+        [255, 255, 255, 128],
+        raster(true),
+    )
+    .unwrap();
+    let data = draw.as_draw_data();
+    assert_eq!(data.indices.len(), 6);
+    assert_eq!(data.effects[0].sdf.parameters, [9., 8., 4., 0.]);
+}

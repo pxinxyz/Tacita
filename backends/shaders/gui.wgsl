@@ -152,6 +152,34 @@ fn primitiveCoverage(pos: vec2<f32>, aa: f32) -> f32 {
         }
         return alpha;
     }
+    if (mode>8.5) {
+        let points = array<vec2<f32>,5>(r.xy,r.zw,q.xy,q.zw,effects.sdf_light.xy);
+        let count = clamp(i32(effects.sdf_parameters.z),2,5);
+        let closed = effects.sdf_light.z>0.5;
+        let cap = effects.sdf_parameters.w;
+        let steps = select(count-1,count,closed);
+        var alpha = 0.0;
+        for (var k=0; k<steps; k++) {
+            let axis = points[(k+1)%count]-points[k];
+            let len = max(length(axis),0.000001);
+            let dir = axis/len;
+            let local = pos-points[k];
+            let along = dot(local,dir);
+            let across = dot(local,vec2<f32>(-dir.y,dir.x));
+            let startFlat = !closed && k==0 && cap<1.5;
+            let endFlat = !closed && k==steps-1 && cap<1.5;
+            let extra = select(0.0,width*0.5,cap>0.5);
+            var past = 0.0;
+            var edge = 1.0;
+            if (startFlat) {edge=saturate(0.5+(along+extra)/aa);}
+            else {past=max(-along,0.0);}
+            if (endFlat) {edge=min(edge,saturate(0.5+(len+extra-along)/aa));}
+            else {past=max(past,along-len);}
+            if (startFlat && endFlat) {edge=strokeBand(along-len*0.5,len+2.0*extra,aa);}
+            alpha=max(alpha,edge*strokeBand(length(vec2<f32>(across,past)),width,aa));
+        }
+        return alpha;
+    }
     let d = r.xy-pos;
     let c = 3.0*(r.zw-r.xy);
     let b = 3.0*(q.xy-r.zw)-c;
