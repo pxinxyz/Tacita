@@ -38,14 +38,15 @@ impl D3d11Backend {
             .map_or(AlphaMode::Straight, |(_, mode)| *mode)
     }
     pub fn shader_sources() -> (&'static str, &'static str) {
-        (shader::VERTEX_SHADER_SOURCE, shader::PIXEL_SHADER_SOURCE)
+        (
+            tacita_shaders::VERTEX_SHADER_SOURCE,
+            tacita_shaders::PIXEL_SHADER_SOURCE,
+        )
     }
     pub fn reload_shaders(&mut self, vertex: &str, pixel: &str) -> Result<(), BackendError> {
-        if vertex.len() > 1024 * 1024 || pixel.len() > 1024 * 1024 {
-            return Err(BackendError::ShaderCompile("source exceeds 1 MiB".into()));
-        }
-        shader::interface::validate(vertex, pixel)?;
-        let mut candidate = create_pipeline(&self.device, vertex, pixel)?;
+        let variants =
+            tacita_shaders::compile_pair(vertex, pixel).map_err(BackendError::ShaderCompile)?;
+        let mut candidate = create_pipeline(&self.device, &variants)?;
         core::mem::swap(
             &mut candidate.vertex_buffer,
             &mut self.pipeline.vertex_buffer,
@@ -169,26 +170,10 @@ pub(super) fn target_layout(
     }
     Ok((size, desc.SampleDesc.Count))
 }
-pub(super) fn quad_shader(
-    device: &Device,
-    source: &str,
-    managed: bool,
-) -> Result<ID3D11VertexShader, BackendError> {
-    let source = format!("#define GUI_MANAGED_SRGB {}\n{source}", u8::from(managed));
-    let blob = shader::compile(&source, c"quad_main", shader::VS_TARGET)?;
-    let bytes = unsafe {
-        std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
-    };
-    let mut shader = None;
-    unsafe { device.CreateVertexShader(bytes, None, Some(&mut shader)) }
-        .map_err(|e| BackendError::StateCreation("quad vertex shader", e))?;
-    shader.ok_or_else(|| BackendError::ShaderCompile("missing quad vertex shader".into()))
-}
 pub(super) fn quad_layout(
     device: &Device,
-    source: &str,
+    bytes: &[u8],
 ) -> Result<ID3D11InputLayout, BackendError> {
-    let blob = shader::compile(source, c"quad_main", shader::VS_TARGET)?;
     let elements: [D3D11_INPUT_ELEMENT_DESC; 12] = core::array::from_fn(|i| {
         let mut item = INPUT_LAYOUT[i % 3];
         item.SemanticIndex = (i / 3) as u32;
@@ -197,9 +182,6 @@ pub(super) fn quad_layout(
         item.InstanceDataStepRate = 1;
         item
     });
-    let bytes = unsafe {
-        std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
-    };
     let mut layout = None;
     unsafe { device.CreateInputLayout(&elements, bytes, Some(&mut layout)) }
         .map_err(|e| BackendError::StateCreation("quad input layout", e))?;

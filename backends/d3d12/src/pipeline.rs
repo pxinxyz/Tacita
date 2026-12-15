@@ -44,7 +44,7 @@ mod rendering_options;
 use crate::texture::{TextureSet, UploadContext};
 use crate::TargetFormat;
 use crate::{expect_resource, BackendError, Device, FrameSync, Queue, FRAMES_IN_FLIGHT};
-use rendering_options::{PsoConfig, RasterSet, Shaders};
+use rendering_options::{PsoConfig, RasterSet};
 
 const VERTEX_STRIDE: u32 = 20;
 
@@ -203,7 +203,7 @@ pub(crate) struct Pipeline {
     plan: CommandPlan,
     alpha_mode: AlphaMode,
     texture_alpha: Vec<(TextureId, AlphaMode)>,
-    shaders: [Shaders; 2],
+    shaders: [tacita_shaders::Variant; 2],
     rasters: Vec<RasterSet>,
     device: Device,
     queue: Queue,
@@ -240,8 +240,7 @@ impl Pipeline {
         srv_capacity: u32,
     ) -> Result<Self, BackendError> {
         let root_signature = create_root_signature(device)?;
-        let shaders =
-            Shaders::compile_pair(shader::VERTEX_SHADER_SOURCE, shader::PIXEL_SHADER_SOURCE)?;
+        let shaders = tacita_shaders::BUILTIN;
         let mut rasters = Vec::new();
         for mode in [crate::ColorMode::Legacy, crate::ColorMode::Srgb] {
             let format = TargetFormat::rgba8(mode);
@@ -1037,13 +1036,13 @@ fn create_pso(
     device: &Device,
     root_signature: &ID3D12RootSignature,
     mode: usize,
-    vs_blob: &windows::Win32::Graphics::Direct3D::ID3DBlob,
-    ps_blob: &windows::Win32::Graphics::Direct3D::ID3DBlob,
+    vs_blob: &[u8],
+    ps_blob: &[u8],
     configuration: PsoConfig,
 ) -> Result<ID3D12PipelineState, BackendError> {
-    let bytecode = |blob: &windows::Win32::Graphics::Direct3D::ID3DBlob| D3D12_SHADER_BYTECODE {
-        pShaderBytecode: unsafe { blob.GetBufferPointer() },
-        BytecodeLength: unsafe { blob.GetBufferSize() },
+    let bytecode = |blob: &[u8]| D3D12_SHADER_BYTECODE {
+        pShaderBytecode: blob.as_ptr().cast(),
+        BytecodeLength: blob.len(),
     };
 
     let mut blend_desc = D3D12_BLEND_DESC::default();

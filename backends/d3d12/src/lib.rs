@@ -528,7 +528,10 @@ impl D3d12Backend {
         self.sample_count
     }
     pub fn shader_sources() -> (&'static str, &'static str) {
-        (shader::VERTEX_SHADER_SOURCE, shader::PIXEL_SHADER_SOURCE)
+        (
+            tacita_shaders::VERTEX_SHADER_SOURCE,
+            tacita_shaders::PIXEL_SHADER_SOURCE,
+        )
     }
     pub fn reload_shaders(&mut self, vertex: &str, pixel: &str) -> Result<(), BackendError> {
         self.sync.completed_value()?;

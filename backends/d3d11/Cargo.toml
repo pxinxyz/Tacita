@@ -11,6 +11,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+tacita-shaders = { path = "../shaders" }
 # The backend consumes core DrawData; the dependency arrow points
 # backend -> core only, never the reverse.
 tacita = { path = "../../core" }
@@ -19,8 +20,6 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
-    # D3DCompile for runtime shader compilation (d3dcompiler_47.dll).
-    "Win32_Graphics_Direct3D_Fxc",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
 ] }

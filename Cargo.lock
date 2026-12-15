@@ -1772,6 +1772,7 @@ version = "0.1.0"
 dependencies = [
  "png",
  "tacita",
+ "tacita-shaders",
  "tacita-win32",
  "windows",
 ]
@@ -1781,6 +1782,7 @@ name = "tacita-d3d12"
 version = "0.1.0"
 dependencies = [
  "tacita",
+ "tacita-shaders",
  "tacita-win32",
  "windows",
 ]
@@ -1815,6 +1817,13 @@ name = "tacita-sdk"
 version = "0.1.0"
 dependencies = [
  "tacita",
+]
+
+[[package]]
+name = "tacita-shaders"
+version = "0.1.0"
+dependencies = [
+ "windows",
 ]
 
 [[package]]

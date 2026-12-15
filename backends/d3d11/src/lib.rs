@@ -192,11 +192,7 @@ impl D3d11Backend {
                 allocations: 3,
                 ..Default::default()
             },
-            pipeline: create_pipeline(
-                device,
-                shader::VERTEX_SHADER_SOURCE,
-                shader::PIXEL_SHADER_SOURCE,
-            )?,
+            pipeline: create_pipeline(device, &tacita_shaders::BUILTIN)?,
             textures: TextureSet::new(device)?,
         })
     }
@@ -827,86 +823,19 @@ fn create_device_with(
 
 fn create_pipeline(
     device: &Device,
-    vertex_source: &str,
-    pixel_source: &str,
+    variants: &[tacita_shaders::Variant; 2],
 ) -> Result<Pipeline, BackendError> {
-    let vs_blob = shader::compile(vertex_source, shader::VS_ENTRY, shader::VS_TARGET)?;
-    let ps_blob = shader::compile(pixel_source, shader::PS_ENTRY, shader::PS_TARGET)?;
-    let managed_vs = shader::compile(
-        &format!("#define GUI_MANAGED_SRGB 1\n{}", vertex_source),
-        shader::VS_ENTRY,
-        shader::VS_TARGET,
-    )?;
-    let managed_ps = shader::compile(
-        &format!("#define GUI_MANAGED_SRGB 1\n{}", pixel_source),
-        shader::PS_ENTRY,
-        shader::PS_TARGET,
-    )?;
-    let mut managed_vertex = None;
-    let mut managed_pixel = None;
-    unsafe {
-        device.CreateVertexShader(
-            std::slice::from_raw_parts(
-                managed_vs.GetBufferPointer().cast::<u8>(),
-                managed_vs.GetBufferSize(),
-            ),
-            None,
-            Some(&mut managed_vertex),
-        )
-    }
-    .map_err(|e| BackendError::StateCreation("managed vertex shader", e))?;
-    unsafe {
-        device.CreatePixelShader(
-            std::slice::from_raw_parts(
-                managed_ps.GetBufferPointer().cast::<u8>(),
-                managed_ps.GetBufferSize(),
-            ),
-            None,
-            Some(&mut managed_pixel),
-        )
-    }
-    .map_err(|e| BackendError::StateCreation("managed pixel shader", e))?;
-    let managed_vertex = compositor::required(managed_vertex)?;
-    let managed_pixel = compositor::required(managed_pixel)?;
-    let vs_bytecode = unsafe {
-        std::slice::from_raw_parts(
-            vs_blob.GetBufferPointer().cast::<u8>(),
-            vs_blob.GetBufferSize(),
-        )
-    };
-    let ps_bytecode = unsafe {
-        std::slice::from_raw_parts(
-            ps_blob.GetBufferPointer().cast::<u8>(),
-            ps_blob.GetBufferSize(),
-        )
-    };
-
-    let mut vertex_shader = None;
-    unsafe { device.CreateVertexShader(vs_bytecode, None, Some(&mut vertex_shader)) }
-        .map_err(|e| BackendError::StateCreation("vertex shader", e))?;
-    let vertex_shader = vertex_shader.ok_or_else(|| {
-        BackendError::StateCreation(
-            "vertex shader",
-            windows::core::Error::from_hresult(E_UNEXPECTED),
-        )
-    })?;
-
+    let [legacy, managed] = variants;
+    let vertex_shader = shader::vertex(device, &legacy.vertex)?;
+    let pixel_shader = shader::pixel(device, &legacy.pixel)?;
+    let managed_vertex = shader::vertex(device, &managed.vertex)?;
+    let managed_pixel = shader::pixel(device, &managed.pixel)?;
     let mut input_layout = None;
-    unsafe { device.CreateInputLayout(&INPUT_LAYOUT, vs_bytecode, Some(&mut input_layout)) }
+    unsafe { device.CreateInputLayout(&INPUT_LAYOUT, &legacy.vertex, Some(&mut input_layout)) }
         .map_err(|e| BackendError::StateCreation("input layout", e))?;
     let input_layout = input_layout.ok_or_else(|| {
         BackendError::StateCreation(
             "input layout",
-            windows::core::Error::from_hresult(E_UNEXPECTED),
-        )
-    })?;
-
-    let mut pixel_shader = None;
-    unsafe { device.CreatePixelShader(ps_bytecode, None, Some(&mut pixel_shader)) }
-        .map_err(|e| BackendError::StateCreation("pixel shader", e))?;
-    let pixel_shader = pixel_shader.ok_or_else(|| {
-        BackendError::StateCreation(
-            "pixel shader",
             windows::core::Error::from_hresult(E_UNEXPECTED),
         )
     })?;
@@ -993,9 +922,9 @@ fn create_pipeline(
         create_dynamic_buffer(device, INITIAL_INDEX_CAPACITY * 4, D3D11_BIND_INDEX_BUFFER)?;
 
     Ok(Pipeline {
-        quad_vertex: rendering_options::quad_shader(device, vertex_source, false)?,
-        managed_quad_vertex: rendering_options::quad_shader(device, vertex_source, true)?,
-        quad_layout: rendering_options::quad_layout(device, vertex_source)?,
+        quad_vertex: shader::vertex(device, &legacy.quad)?,
+        managed_quad_vertex: shader::vertex(device, &managed.quad)?,
+        quad_layout: rendering_options::quad_layout(device, &legacy.quad)?,
         quad_buffer: create_dynamic_buffer(device, 80 * 1024, D3D11_BIND_VERTEX_BUFFER)?,
         quad_capacity: 1024,
         premult_blend,

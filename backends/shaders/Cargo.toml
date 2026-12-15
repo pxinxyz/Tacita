@@ -1,0 +1,14 @@
+[package]
+name = "tacita-shaders"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[build-dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D_Fxc"] }
+
+[dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Direct3D11"] }

@@ -1,5 +1,4 @@
 use super::*;
-use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 
@@ -9,27 +8,6 @@ pub(super) struct PsoConfig {
     pub instanced: bool,
     pub view: DXGI_FORMAT,
 }
-pub(super) struct Shaders {
-    vertex: ID3DBlob,
-    quad: ID3DBlob,
-    pixel: ID3DBlob,
-}
-
-impl Shaders {
-    pub(super) fn compile_pair(vertex: &str, pixel: &str) -> Result<[Self; 2], BackendError> {
-        let compile = |managed: u8| -> Result<Self, BackendError> {
-            let vs = format!("#define GUI_MANAGED_SRGB {managed}\n{vertex}");
-            let ps = format!("#define GUI_MANAGED_SRGB {managed}\n{pixel}");
-            Ok(Self {
-                vertex: shader::compile(&vs, shader::VS_ENTRY, shader::VS_TARGET)?,
-                quad: shader::compile(&vs, c"quad_main", shader::VS_TARGET)?,
-                pixel: shader::compile(&ps, shader::PS_ENTRY, shader::PS_TARGET)?,
-            })
-        };
-        Ok([compile(0)?, compile(1)?])
-    }
-}
-
 pub(super) struct RasterSet {
     format: TargetFormat,
     samples: u32,
@@ -41,7 +19,7 @@ impl RasterSet {
     pub(super) fn new(
         device: &Device,
         root: &ID3D12RootSignature,
-        shaders: &[Shaders; 2],
+        shaders: &[tacita_shaders::Variant; 2],
         format: TargetFormat,
         samples: u32,
         alpha: AlphaMode,
@@ -179,11 +157,8 @@ impl Pipeline {
         vertex: &str,
         pixel: &str,
     ) -> Result<(), BackendError> {
-        if vertex.len() > 1024 * 1024 || pixel.len() > 1024 * 1024 {
-            return Err(BackendError::ShaderCompile("source exceeds 1 MiB".into()));
-        }
-        shader::interface::validate(vertex, pixel)?;
-        let shaders = Shaders::compile_pair(vertex, pixel)?;
+        let shaders =
+            tacita_shaders::compile_pair(vertex, pixel).map_err(BackendError::ShaderCompile)?;
         let mut sets = Vec::with_capacity(self.rasters.len());
         for old in &self.rasters {
             sets.push(RasterSet::new(
