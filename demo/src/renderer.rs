@@ -848,6 +848,20 @@ impl Renderer {
         Ok(())
     }
 
+    pub fn set_vsync(&mut self, enabled: bool) {
+        let mode = if enabled {
+            wgpu::PresentMode::AutoVsync
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        };
+        if self.config.present_mode != mode {
+            self.config.present_mode = mode;
+            if self.config.width > 0 && self.config.height > 0 {
+                self.surface.configure(&self.device, &self.config);
+            }
+        }
+    }
+
     pub fn resize(&mut self, width: u32, height: u32, scale_factor: f32) {
         if width == 0 || height == 0 {
             return;

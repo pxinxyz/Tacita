@@ -757,6 +757,7 @@ fn appearance(ui: &mut Ui<'_>, state: &mut DemoState) {
             });
         } else {
             card(ui, "preferences", "Interaction", [width, 360.], |ui| {
+                ui.checkbox("VSync", &mut state.vsync);
                 ui.checkbox("Limit frame rate", &mut state.limit_fps);
                 ui.slider_int("Frame rate", &mut state.fps_limit, 15..=240);
                 ui.checkbox("Enable motion", &mut state.motion.enabled);

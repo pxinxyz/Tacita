@@ -29,6 +29,7 @@ pub mod panels;
 pub mod paths;
 pub mod persistence;
 pub(crate) mod raster;
+pub mod pacing;
 pub mod rendering;
 pub(crate) mod scroll;
 pub mod shapes;

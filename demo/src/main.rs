@@ -104,6 +104,7 @@ struct DemoState {
     font_status: String,
     style: Style,
     limit_fps: bool,
+    vsync: bool,
     fps_limit: i32,
     routing_child_scrollable: bool,
     inspect: bool,
@@ -187,7 +188,8 @@ impl DemoState {
             pending_font_load: false,
             font_status: String::new(),
             style: Style::default(),
-            limit_fps: true,
+            limit_fps: false,
+            vsync: true,
             fps_limit: 60,
             routing_child_scrollable: false,
             inspect: false,
@@ -1097,8 +1099,9 @@ struct App {
     viewport_size: [f32; 2],
     runtime_fonts: Vec<(Vec<u8>, f32)>,
     last_frame: Instant,
-    next_frame_deadline: Instant,
-    paced_limit: Option<i32>,
+    epoch: Instant,
+    pacer: tacita::pacing::FramePacer,
+    dirty: bool,
     display_refresh_millihertz: Option<u32>,
     frame_count: u64,
     fps_measure_start: Instant,
@@ -1194,8 +1197,9 @@ impl App {
             viewport_size: [0.0; 2],
             runtime_fonts: Vec::new(),
             last_frame: Instant::now(),
-            next_frame_deadline: Instant::now(),
-            paced_limit: None,
+            epoch: Instant::now(),
+            pacer: Default::default(),
+            dirty: true,
             display_refresh_millihertz: None,
             frame_count: 0,
             fps_measure_start: Instant::now(),
@@ -1231,10 +1235,6 @@ impl App {
         self.ctx.set_theme_tokens(tokens);
     }
 
-    fn software_cap_enabled(&self) -> bool {
-        self.state.limit_fps
-    }
-
     fn frame(&mut self) {
         self.watchdog.progress.frame(self.frame_count + 1);
         self.watchdog.progress.mark(frame_watchdog::Stage::Settings);
@@ -1264,7 +1264,7 @@ impl App {
         if self.ctx.style.anti_aliasing != self.state.anti_aliasing {
             eprintln!("[demo] shape AA -> {}", self.state.anti_aliasing);
         }
-        let software_cap = self.software_cap_enabled();
+        self.dirty = false;
         self.apply_theme();
         self.ctx
             .set_hit_target_policy(tacita::host_requests::HitTargetPolicy {
@@ -1561,6 +1561,7 @@ impl App {
                 renderer.capture_next_frame(path.clone());
             }
         }
+        renderer.set_vsync(self.state.vsync);
         renderer.render(&draw, &self.chrome, &self.cursor, self.state.style.title_bg);
         self.watchdog.progress.mark(frame_watchdog::Stage::Idle);
         #[cfg(windows)]
@@ -1602,9 +1603,24 @@ impl App {
                 dt * 1000.0
             );
         }
-        if !software_cap && !self.state.host_services.idle {
-            window.request_redraw();
-        }
+        self.display_refresh_millihertz = window
+            .current_monitor()
+            .and_then(|m| m.refresh_rate_millihertz());
+        self.pacer.presented(
+            now.saturating_duration_since(self.epoch),
+            tacita::pacing::FramePacing {
+                vsync: self.state.vsync,
+                limit_hz: self
+                    .state
+                    .limit_fps
+                    .then_some(self.state.fps_limit.max(1) as u32),
+                reactive: self.state.host_services.idle,
+            },
+            self.display_refresh_millihertz,
+            self.ctx
+                .next_redraw_in()
+                .and_then(|s| Duration::try_from_secs_f32(s).ok()),
+        );
         self.sync_cursor_visibility();
     }
 
@@ -1774,35 +1790,21 @@ impl ApplicationHandler for App {
         let Some(window) = &self.window else {
             return;
         };
-        if self.state.host_services.idle {
-            let delay = self.ctx.next_redraw_in().unwrap_or(1.).clamp(0.001, 1.);
-            let deadline = self.last_frame + Duration::from_secs_f32(delay);
-            if Instant::now() >= deadline {
-                window.request_redraw();
-            }
-            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
-            return;
-        }
-        if !self.software_cap_enabled() {
-            self.paced_limit = None;
-            event_loop.set_control_flow(ControlFlow::Poll);
-            return;
-        }
-        let period = Duration::from_secs_f64(1.0 / f64::from(self.state.fps_limit));
         let now = Instant::now();
-        if self.paced_limit != Some(self.state.fps_limit) {
-            self.paced_limit = Some(self.state.fps_limit);
-            self.next_frame_deadline = self.last_frame + period;
-        }
-        if now >= self.next_frame_deadline {
-            window.request_redraw();
-            self.next_frame_deadline = if now.duration_since(self.next_frame_deadline) < period {
-                self.next_frame_deadline + period
-            } else {
-                now + period
-            };
-        }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame_deadline));
+        let delay = self
+            .pacer
+            .delay(now.saturating_duration_since(self.epoch), self.dirty);
+        let flow = match delay {
+            Some(d) if d.is_zero() => {
+                window.request_redraw();
+                ControlFlow::Wait
+            }
+            Some(d) => now
+                .checked_add(d)
+                .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+            None => ControlFlow::Wait,
+        };
+        event_loop.set_control_flow(flow);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -2016,9 +2018,7 @@ impl ApplicationHandler for App {
         }
         if wake {
             self.ctx.invalidate();
-            if let Some(window) = &self.window {
-                window.request_redraw();
-            }
+            self.dirty = true;
         }
     }
 }
