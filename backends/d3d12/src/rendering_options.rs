@@ -151,6 +151,7 @@ impl Pipeline {
         self.rasters.push(set);
         Ok(self.rasters.len() - 1)
     }
+    #[cfg(feature = "shader-reload")]
     pub(crate) fn reload_shaders(
         &mut self,
         sync: &FrameSync,

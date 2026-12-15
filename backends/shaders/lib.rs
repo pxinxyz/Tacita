@@ -1,8 +1,11 @@
 use std::borrow::Cow;
 
+#[cfg(feature = "shader-reload")]
 mod compiler;
+#[cfg(feature = "shader-reload")]
 mod shader_interface;
 
+#[cfg(feature = "shader-reload")]
 pub use compiler::{PIXEL_SHADER_SOURCE, VERTEX_SHADER_SOURCE};
 
 pub struct Variant {
@@ -38,6 +41,7 @@ macro_rules! embedded {
 
 pub const BUILTIN: [Variant; 2] = [embedded!("legacy"), embedded!("srgb")];
 
+#[cfg(feature = "shader-reload")]
 pub fn compile_pair(vertex: &str, pixel: &str) -> Result<[Variant; 2], String> {
     if vertex.len() > 1024 * 1024 || pixel.len() > 1024 * 1024 {
         return Err("source exceeds 1 MiB".into());

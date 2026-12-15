@@ -81,8 +81,11 @@ fn removal_wakes_waiters_and_preserves_pending_retirements() {
             .unwrap(),
     );
     check(backend.set_sample_count(1).unwrap_err());
-    let (vertex, pixel) = D3d12Backend::shader_sources();
-    check(backend.reload_shaders(vertex, pixel).unwrap_err());
+    #[cfg(feature = "shader-reload")]
+    {
+        let (vertex, pixel) = D3d12Backend::shader_sources();
+        check(backend.reload_shaders(vertex, pixel).unwrap_err());
+    }
     let mut capture = tacita_d3d12::BackdropCapture::new(TextureId(5)).unwrap();
     check(
         capture

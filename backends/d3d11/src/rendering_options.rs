@@ -37,12 +37,14 @@ impl D3d11Backend {
             .find(|(key, _)| *key == id)
             .map_or(AlphaMode::Straight, |(_, mode)| *mode)
     }
+    #[cfg(feature = "shader-reload")]
     pub fn shader_sources() -> (&'static str, &'static str) {
         (
             tacita_shaders::VERTEX_SHADER_SOURCE,
             tacita_shaders::PIXEL_SHADER_SOURCE,
         )
     }
+    #[cfg(feature = "shader-reload")]
     pub fn reload_shaders(&mut self, vertex: &str, pixel: &str) -> Result<(), BackendError> {
         let variants =
             tacita_shaders::compile_pair(vertex, pixel).map_err(BackendError::ShaderCompile)?;

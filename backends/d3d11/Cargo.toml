@@ -10,6 +10,9 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[features]
+shader-reload = ["tacita-shaders/shader-reload"]
+
 [dependencies]
 tacita-shaders = { path = "../shaders" }
 # The backend consumes core DrawData; the dependency arrow points

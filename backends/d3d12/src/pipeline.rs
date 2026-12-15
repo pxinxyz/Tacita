@@ -149,6 +149,7 @@ pub(crate) struct Retired {
 #[allow(dead_code)]
 pub(crate) enum RetiredKind {
     Resource(ID3D12Resource),
+    #[cfg(feature = "shader-reload")]
     PipelineState(ID3D12PipelineState),
     CommandRecording(ID3D12CommandAllocator, ID3D12GraphicsCommandList),
     TextureSlot(ID3D12Resource, u32),

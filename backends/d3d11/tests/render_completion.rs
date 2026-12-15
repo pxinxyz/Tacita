@@ -209,6 +209,7 @@ fn premultiplied_inputs_outputs_and_alpha_masks_match_straight_reference() {
         "texture replacement retained stale alpha metadata"
     );
 }
+#[cfg(feature = "shader-reload")]
 #[test]
 fn shader_replacement_is_atomic_and_changes_pixels_without_replacing_textures() {
     let mut h = Harness::new();
