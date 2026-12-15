@@ -204,7 +204,7 @@ pub struct Font {
     cursor_x: u32,
     cursor_y: u32,
     row_height: u32,
-    shapes: BTreeMap<ShapeKey, Option<[u32; 4]>>,
+    shapes: BTreeMap<(ShapeKey, [i8; 2]), Option<[u32; 4]>>,
     #[cfg(test)]
     raster_count: core::cell::Cell<usize>,
     generation: u64,
@@ -575,7 +575,34 @@ impl Font {
     }
 
     pub(crate) fn shape_mask(&mut self, key: ShapeKey) -> Option<ShapeMask> {
-        match self.shapes.get(&key) {
+        self.mask_phase(key, [0; 2])
+    }
+
+    pub(crate) fn positioned_circle(
+        &mut self,
+        key: ShapeKey,
+        center: [f32; 2],
+    ) -> Option<(ShapeMask, [f32; 2])> {
+        let scale = self.raster_scale;
+        let half = key.bitmap_dims_at_scale(scale).0 as f32 * 0.5;
+        let mut phase = [0i8; 2];
+        let mut min = [0.; 2];
+        for i in 0..2 {
+            let physical = center[i] * scale - half;
+            if !physical.is_finite() {
+                return None;
+            }
+            let (base, step) = subpixel::quantize(physical);
+            let carry = i8::from(step >= 2);
+            phase[i] = step as i8 - 4 * carry;
+            min[i] = (base + f32::from(carry)) / scale;
+        }
+        Some((self.mask_phase(key, phase)?, min))
+    }
+
+    fn mask_phase(&mut self, key: ShapeKey, phase: [i8; 2]) -> Option<ShapeMask> {
+        let cache_key = (key, phase);
+        match self.shapes.get(&cache_key) {
             Some(&Some(rect)) => return Some(self.shape_mask_at(rect)),
             Some(None) => return None,
             None => {}
@@ -586,16 +613,18 @@ impl Font {
         }
         #[cfg(test)]
         self.raster_count.set(self.raster_count.get() + 1);
+        let offset = phase.map(|p| f64::from(p) / 4.);
         let (w, h, bitmap) = match key {
             ShapeKey::Disk { radius_q } => {
-                raster::rasterize_disk(radius_q as f32 / 4.0 * self.raster_scale)
+                raster::rasterize_disk_at(radius_q as f32 / 4.0 * self.raster_scale, offset)
             }
             ShapeKey::Ring {
                 radius_q,
                 thickness_q,
-            } => raster::rasterize_ring(
+            } => raster::rasterize_ring_at(
                 radius_q as f32 / 4.0 * self.raster_scale,
                 thickness_q as f32 / 4.0 * self.raster_scale,
+                offset,
             ),
             ShapeKey::RoundedCorner { r_q } => {
                 raster::rasterize_rounded_corner(r_q as f32 / 4.0 * self.raster_scale)
@@ -609,11 +638,11 @@ impl Font {
             return None;
         }
         let Some((x, y)) = self.place_bitmap(w, h, &bitmap) else {
-            self.shapes.insert(key, None);
+            self.shapes.insert(cache_key, None);
             return None;
         };
         let rect = [x, y, w, h];
-        self.shapes.insert(key, Some(rect));
+        self.shapes.insert(cache_key, Some(rect));
         Some(self.shape_mask_at(rect))
     }
 
@@ -1246,6 +1275,20 @@ mod tests {
             mask.uv_max[1],
             (mask.rect[1] + mask.rect[3]) as f32 / ah as f32
         );
+    }
+
+    #[test]
+    fn circle_phases_reuse_across_whole_pixels() {
+        let mut font = test_font();
+        let key = ShapeKey::disk(10.);
+        let (a, lo) = font.positioned_circle(key, [-4.75, 2.5]).unwrap();
+        let (b, _) = font.positioned_circle(key, [-4.5, 2.5]).unwrap();
+        let gen = font.atlas_generation();
+        let (c, hi) = font.positioned_circle(key, [0.25, 10.5]).unwrap();
+        assert_ne!(a.rect, b.rect);
+        assert_eq!(a.rect, c.rect);
+        assert_eq!([hi[0] - lo[0], hi[1] - lo[1]], [5., 8.]);
+        assert_eq!(font.atlas_generation(), gen);
     }
 
     #[test]

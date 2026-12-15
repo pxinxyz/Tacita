@@ -3329,15 +3329,7 @@ impl Ui<'_> {
         col: [u8; 4],
     ) -> bool {
         let (font, draw_list) = crate::widgets::draw_parts(self.ctx);
-        let Some(mask) = font.shape_mask(key) else {
-            return false;
-        };
-        let w = mask.rect[2] as f32 / mask.raster_scale;
-        let h = mask.rect[3] as f32 / mask.raster_scale;
-        let min = [center[0] - w / 2.0, center[1] - h / 2.0];
-        let max = [center[0] + w / 2.0, center[1] + h / 2.0];
-        draw_list.add_textured_quad(TextureId::FONT, min, max, mask.uv_min, mask.uv_max, col);
-        true
+        crate::widgets::radio::circle_mask(font, draw_list, key, center, col)
     }
 
     pub fn draw_circle_filled(&mut self, center: [f32; 2], radius: f32, col: [u8; 4]) {

@@ -1,26 +1,40 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+#[cfg(test)]
 pub(crate) fn rasterize_disk(radius: f32) -> (u32, u32, Vec<u8>) {
+    rasterize_disk_at(radius, [0.; 2])
+}
+
+pub(crate) fn rasterize_disk_at(radius: f32, offset: [f64; 2]) -> (u32, u32, Vec<u8>) {
     if radius.is_finite() && radius > 0.0 {
-        rasterize_annulus(radius as f64, 0.0)
+        rasterize_annulus(radius as f64, 0.0, offset)
     } else {
         (0, 0, Vec::new())
     }
 }
 
+#[cfg(test)]
 pub(crate) fn rasterize_ring(radius: f32, thickness: f32) -> (u32, u32, Vec<u8>) {
+    rasterize_ring_at(radius, thickness, [0.; 2])
+}
+
+pub(crate) fn rasterize_ring_at(
+    radius: f32,
+    thickness: f32,
+    offset: [f64; 2],
+) -> (u32, u32, Vec<u8>) {
     if radius > 0.0 && thickness > 0.0 {
         let outer = radius as f64 + thickness as f64 / 2.0;
         let inner = radius as f64 - thickness as f64 / 2.0;
         if outer.is_finite() {
-            return rasterize_annulus(outer, inner.max(0.0));
+            return rasterize_annulus(outer, inner.max(0.0), offset);
         }
     }
     (0, 0, Vec::new())
 }
 
-fn rasterize_annulus(r_out: f64, r_in: f64) -> (u32, u32, Vec<u8>) {
+fn rasterize_annulus(r_out: f64, r_in: f64, offset: [f64; 2]) -> (u32, u32, Vec<u8>) {
     let diameter = 2.0 * r_out;
     if diameter + 2.0 > u32::MAX as f64 {
         return (0, 0, Vec::new());
@@ -30,7 +44,7 @@ fn rasterize_annulus(r_out: f64, r_in: f64) -> (u32, u32, Vec<u8>) {
         dim += 1;
     }
     let w = (dim + 2) as usize;
-    let center = w as f64 / 2.0;
+    let center = offset.map(|v| w as f64 / 2.0 + v);
 
     let disk = DiskTables::new(r_out, w, center);
     let hole = (r_in > 0.0).then(|| DiskTables::new(r_in, w, center));
@@ -38,7 +52,7 @@ fn rasterize_annulus(r_out: f64, r_in: f64) -> (u32, u32, Vec<u8>) {
     let mut bitmap = vec![0u8; w * w];
     for y in 0..w {
         for x in 0..w {
-            let x0 = x as f64 - center;
+            let x0 = x as f64 - center[0];
             let x1 = x0 + 1.0;
             let mut cov = disk.pixel_coverage(x, x0, x1, y);
             if let Some(hole) = &hole {
@@ -113,12 +127,12 @@ struct DiskTables {
 }
 
 impl DiskTables {
-    fn new(r: f64, w: usize, center: f64) -> Self {
+    fn new(r: f64, w: usize, center: [f64; 2]) -> Self {
         let hx = (0..=w)
-            .map(|i| half_chord_integral(i as f64 - center, r))
+            .map(|i| half_chord_integral(i as f64 - center[0], r))
             .collect();
         let edges = (0..=w)
-            .map(|j| RowEdge::new(j as f64 - center, r))
+            .map(|j| RowEdge::new(j as f64 - center[1], r))
             .collect();
         Self { r, hx, edges }
     }
@@ -317,6 +331,22 @@ mod tests {
         assert_eq!(w, 28);
         let cov = px[26 * w as usize + 16] as f64 / 255.0;
         assert!((cov - 0.5).abs() <= 0.01, "edge pixel coverage {cov}");
+    }
+
+    #[test]
+    fn shifted_ring_preserves_ink_and_follows_the_physical_center() {
+        let (w, _, mask) = rasterize_ring_at(12., 1., [-0.5, 0.25]);
+        let mut sum = 0.;
+        let mut moment = [0.; 2];
+        for (i, &alpha) in mask.iter().enumerate() {
+            let weight = f64::from(alpha) / 255.;
+            sum += weight;
+            moment[0] += (f64::from(i as u32 % w) + 0.5) * weight;
+            moment[1] += (f64::from(i as u32 / w) + 0.5) * weight;
+        }
+        assert!((sum - 24. * core::f64::consts::PI).abs() < 0.1);
+        assert!((moment[0] / sum - 13.).abs() < 0.03);
+        assert!((moment[1] / sum - 13.75).abs() < 0.03);
     }
 
     #[test]

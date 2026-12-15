@@ -137,14 +137,14 @@ pub(crate) fn circle_mask(
     center: [f32; 2],
     color: [u8; 4],
 ) -> bool {
-    let Some(mask) = font.shape_mask(key) else {
+    let Some((mask, min)) = font.positioned_circle(key, center) else {
         return false;
     };
-    let half = mask.rect[2] as f32 / (2.0 * mask.raster_scale);
+    let size = mask.rect[2] as f32 / mask.raster_scale;
     draw_list.add_textured_quad(
         TextureId::FONT,
-        [center[0] - half, center[1] - half],
-        [center[0] + half, center[1] + half],
+        min,
+        min.map(|v| v + size),
         mask.uv_min,
         mask.uv_max,
         color,
