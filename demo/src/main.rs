@@ -1415,6 +1415,8 @@ impl App {
                 dt,
                 self.state.style,
                 self.scale_factor,
+                self.renderer_smoke
+                    || gallery::page_index("Rendering") == Some(self.state.gallery.page),
             );
         }
         let render_stats = renderer.stats();

@@ -482,10 +482,7 @@ impl Renderer {
         if index.is_none()
             || index.is_some_and(|i| {
                 let t = &self.targets[i];
-                t.texture.width() != size[0]
-                    || t.texture.height() != size[1]
-                    || t.mode != mode
-                    || t.samples != self.sample_count
+                t.texture.width() != size[0] || t.texture.height() != size[1] || t.mode != mode
             })
         {
             if index.is_none() && self.targets.len() >= 16 {
@@ -523,6 +520,25 @@ impl Renderer {
             self.host_textures.retain(|(key, _)| *key != id.0);
             self.host_textures.push((id.0, bg));
             self.effects.add_texture(id, &texture);
+            let target = RenderTarget {
+                multisample: None,
+                samples: 1,
+                id,
+                texture,
+                mode,
+                stencil: None,
+            };
+            if let Some(i) = index {
+                self.targets[i] = target;
+            } else {
+                index = Some(self.targets.len());
+                self.targets.push(target);
+            }
+        }
+        let index = index.ok_or("target registration failed")?;
+        let target = &mut self.targets[index];
+        if target.samples != self.sample_count {
+            let texture = &target.texture;
             let multisample = (self.sample_count > 1).then(|| {
                 self.device
                     .create_texture(&wgpu::TextureDescriptor {
@@ -537,22 +553,10 @@ impl Renderer {
                     })
                     .create_view(&Default::default())
             });
-            let target = RenderTarget {
-                multisample,
-                samples: self.sample_count,
-                id,
-                texture,
-                mode,
-                stencil: None,
-            };
-            if let Some(i) = index {
-                self.targets[i] = target;
-            } else {
-                index = Some(self.targets.len());
-                self.targets.push(target);
-            }
+            target.samples = self.sample_count;
+            target.multisample = multisample;
+            target.stencil = None;
         }
-        let index = index.ok_or("target registration failed")?;
         let stencil_active = draw.effects.iter().any(|e| e.stencil != [0; 2]);
         if stencil_active && self.targets[index].stencil.is_none() {
             let texture = self.device.create_texture(&wgpu::TextureDescriptor {

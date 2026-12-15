@@ -133,6 +133,7 @@ impl State {
         dt: f32,
         style: Style,
         scale: f32,
+        active: bool,
     ) {
         if self.reserve {
             renderer.set_geometry_capacity(4 * 1024 * 1024, 1024 * 1024);
@@ -151,7 +152,7 @@ impl State {
             renderer.add_host_texture(ATLAS, self.atlas.pixels(), size[0], size[1]);
             self.atlas_generation = self.atlas.generation();
         }
-        if !self.visible {
+        if !self.visible && !active {
             return;
         }
         self.visible = false;
