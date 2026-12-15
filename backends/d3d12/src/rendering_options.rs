@@ -2,6 +2,43 @@ use super::*;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 
+#[test]
+fn draws_create_only_the_active_pipeline_states() {
+    let (mut backend, device, queue) = crate::D3d12Backend::create_device().unwrap();
+    let target = crate::OffscreenTarget::new(&device, 16, 16).unwrap();
+    let packet =
+        tacita::effects::FilterPacket::new([16, 16], TextureId::WHITE, Default::default()).unwrap();
+    let count = |backend: &crate::D3d12Backend| {
+        backend
+            .pipeline
+            .rasters
+            .iter()
+            .flat_map(|set| set.pipelines.iter().flatten())
+            .count()
+    };
+    assert_eq!(count(&backend), 0);
+    backend.set_sample_count(1).unwrap();
+    assert_eq!(count(&backend), 0);
+    for (alpha, expected) in [
+        (AlphaMode::Straight, 1),
+        (AlphaMode::Straight, 1),
+        (AlphaMode::Premultiplied, 2),
+        (AlphaMode::Straight, 2),
+    ] {
+        backend.set_alpha_mode(alpha);
+        backend
+            .render(
+                &packet.draw_data(),
+                target.resource(),
+                target.rtv(),
+                [16.; 2],
+            )
+            .unwrap();
+        assert_eq!(count(&backend), expected);
+    }
+    backend.sync_mut().signal_and_wait(&queue).unwrap();
+}
+
 pub(super) struct PsoConfig {
     pub samples: u32,
     pub alpha: AlphaMode,
@@ -12,53 +49,51 @@ pub(super) struct RasterSet {
     format: TargetFormat,
     samples: u32,
     alpha: AlphaMode,
-    pipelines: [ID3D12PipelineState; 12],
+    pipelines: [Option<ID3D12PipelineState>; 12],
 }
 
 impl RasterSet {
-    pub(super) fn new(
-        device: &Device,
-        root: &ID3D12RootSignature,
-        shaders: &[tacita_shaders::Variant; 2],
-        format: TargetFormat,
-        samples: u32,
-        alpha: AlphaMode,
-    ) -> Result<Self, BackendError> {
-        let shader = &shaders[usize::from(format.managed)];
-        let mut pipelines = Vec::with_capacity(12);
-        for instanced in [false, true] {
-            let vs = if instanced {
-                &shader.quad
-            } else {
-                &shader.vertex
-            };
-            for mode in 0..6 {
-                pipelines.push(create_pso(
-                    device,
-                    root,
-                    mode,
-                    vs,
-                    &shader.pixel,
-                    PsoConfig {
-                        samples,
-                        alpha,
-                        instanced,
-                        view: format.view,
-                    },
-                )?);
-            }
-        }
-        Ok(Self {
+    fn new(format: TargetFormat, samples: u32, alpha: AlphaMode) -> Self {
+        Self {
             format,
             samples,
             alpha,
-            pipelines: pipelines
-                .try_into()
-                .map_err(|_| BackendError::ShaderCompile("incomplete raster set".into()))?,
-        })
+            pipelines: Default::default(),
+        }
     }
-    pub(super) fn pipeline(&self, instance: bool, mode: usize) -> &ID3D12PipelineState {
-        &self.pipelines[usize::from(instance) * 6 + mode]
+
+    pub(super) fn pipeline(
+        &mut self,
+        device: &Device,
+        root: &ID3D12RootSignature,
+        shaders: &[tacita_shaders::Variant; 2],
+        instanced: bool,
+        mode: usize,
+    ) -> Result<&ID3D12PipelineState, BackendError> {
+        let slot = &mut self.pipelines[usize::from(instanced) * 6 + mode];
+        if let Some(state) = slot {
+            return Ok(state);
+        }
+        let shader = &shaders[usize::from(self.format.managed)];
+        let vs = if instanced {
+            &shader.quad
+        } else {
+            &shader.vertex
+        };
+        let state = create_pso(
+            device,
+            root,
+            mode,
+            vs,
+            &shader.pixel,
+            PsoConfig {
+                samples: self.samples,
+                alpha: self.alpha,
+                instanced,
+                view: self.format.view,
+            },
+        )?;
+        Ok(slot.insert(state))
     }
 }
 pub(super) fn texture_alpha(modes: &[(TextureId, AlphaMode)], id: TextureId) -> AlphaMode {
@@ -140,15 +175,8 @@ impl Pipeline {
             return Ok(index);
         }
         check_samples(&self.device, samples, format.view)?;
-        let set = RasterSet::new(
-            &self.device,
-            &self.root_signature,
-            &self.shaders,
-            format,
-            samples,
-            self.alpha_mode,
-        )?;
-        self.rasters.push(set);
+        self.rasters
+            .push(RasterSet::new(format, samples, self.alpha_mode));
         Ok(self.rasters.len() - 1)
     }
     #[cfg(feature = "shader-reload")]
@@ -162,18 +190,23 @@ impl Pipeline {
             tacita_shaders::compile_pair(vertex, pixel).map_err(BackendError::ShaderCompile)?;
         let mut sets = Vec::with_capacity(self.rasters.len());
         for old in &self.rasters {
-            sets.push(RasterSet::new(
-                &self.device,
-                &self.root_signature,
-                &shaders,
-                old.format,
-                old.samples,
-                old.alpha,
-            )?);
+            let mut next = RasterSet::new(old.format, old.samples, old.alpha);
+            for (index, state) in old.pipelines.iter().enumerate() {
+                if state.is_some() {
+                    next.pipeline(
+                        &self.device,
+                        &self.root_signature,
+                        &shaders,
+                        index >= 6,
+                        index % 6,
+                    )?;
+                }
+            }
+            sets.push(next);
         }
         let fence = sync.last_signaled_value();
         for old in core::mem::replace(&mut self.rasters, sets) {
-            for pso in old.pipelines {
+            for pso in old.pipelines.into_iter().flatten() {
                 self.retired.push_back(Retired {
                     fence,
                     kind: RetiredKind::PipelineState(pso),

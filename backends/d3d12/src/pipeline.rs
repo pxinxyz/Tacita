@@ -242,18 +242,7 @@ impl Pipeline {
     ) -> Result<Self, BackendError> {
         let root_signature = create_root_signature(device)?;
         let shaders = tacita_shaders::BUILTIN;
-        let mut rasters = Vec::new();
-        for mode in [crate::ColorMode::Legacy, crate::ColorMode::Srgb] {
-            let format = TargetFormat::rgba8(mode);
-            rasters.push(RasterSet::new(
-                device,
-                &root_signature,
-                &shaders,
-                format,
-                1,
-                AlphaMode::Straight,
-            )?);
-        }
+        let rasters = Vec::new();
         let mut retired = std::collections::VecDeque::new();
         let textures = {
             let mut ctx = UploadContext {
@@ -579,7 +568,7 @@ impl Pipeline {
         if let Some(value) = self.slots[slot_index].last_signaled {
             self.wait_tracked(sync, value)?;
         }
-        let states = &self.rasters[raster];
+        let states = &mut self.rasters[raster];
         let slot = &mut self.slots[slot_index];
         let stencil_active = draw_data.effects.iter().any(|e| e.stencil != [0; 2]);
         let stencil_size = attachment_size.unwrap_or([width.ceil() as u32, height.ceil() as u32]);
@@ -732,7 +721,6 @@ impl Pipeline {
             if let Some(color) = clear {
                 slot.list.ClearRenderTargetView(rtv, &color, None);
             }
-            slot.list.SetPipelineState(states.pipeline(false, 0));
             slot.list.SetGraphicsRootSignature(&self.root_signature);
             slot.list
                 .SetDescriptorHeaps(&[Some(self.textures.heap().clone())]);
@@ -818,7 +806,20 @@ impl Pipeline {
                 let instanced = matches!(geometry, GeometryRange::Quads { .. });
                 let key = [mode as u32, effect.stencil[0], u32::from(instanced)];
                 if bound_mode != Some(key) {
-                    slot.list.SetPipelineState(states.pipeline(instanced, mode));
+                    let state = match states.pipeline(
+                        &self.device,
+                        &self.root_signature,
+                        &self.shaders,
+                        instanced,
+                        mode,
+                    ) {
+                        Ok(state) => state,
+                        Err(error) => {
+                            let _ = slot.list.Close();
+                            return Err(error);
+                        }
+                    };
+                    slot.list.SetPipelineState(state);
                     slot.list.OMSetStencilRef(effect.stencil[0]);
                     bound_mode = Some(key);
                 }

@@ -48,27 +48,7 @@ impl D3d11Backend {
     pub fn reload_shaders(&mut self, vertex: &str, pixel: &str) -> Result<(), BackendError> {
         let variants =
             tacita_shaders::compile_pair(vertex, pixel).map_err(BackendError::ShaderCompile)?;
-        let mut candidate = create_pipeline(&self.device, &variants)?;
-        core::mem::swap(
-            &mut candidate.vertex_buffer,
-            &mut self.pipeline.vertex_buffer,
-        );
-        core::mem::swap(
-            &mut candidate.vertex_capacity,
-            &mut self.pipeline.vertex_capacity,
-        );
-        core::mem::swap(&mut candidate.index_buffer, &mut self.pipeline.index_buffer);
-        core::mem::swap(
-            &mut candidate.index_capacity,
-            &mut self.pipeline.index_capacity,
-        );
-        core::mem::swap(&mut candidate.quad_buffer, &mut self.pipeline.quad_buffer);
-        core::mem::swap(
-            &mut candidate.quad_capacity,
-            &mut self.pipeline.quad_capacity,
-        );
-        self.pipeline = candidate;
-        Ok(())
+        self.pipeline.shaders.replace(&self.device, variants)
     }
     pub(super) fn upload_instances(&mut self) -> Result<(), BackendError> {
         let count = self.plan.instances().len();

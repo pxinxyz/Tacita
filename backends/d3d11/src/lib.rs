@@ -133,17 +133,10 @@ impl std::error::Error for BackendError {
 }
 
 struct Pipeline {
-    quad_vertex: ID3D11VertexShader,
-    managed_quad_vertex: ID3D11VertexShader,
-    quad_layout: ID3D11InputLayout,
+    shaders: shader::Cache,
     quad_buffer: ID3D11Buffer,
     quad_capacity: u32,
     premult_blend: ID3D11BlendState,
-    vertex_shader: ID3D11VertexShader,
-    pixel_shader: ID3D11PixelShader,
-    managed_vertex: ID3D11VertexShader,
-    managed_pixel: ID3D11PixelShader,
-    input_layout: ID3D11InputLayout,
     constant_buffer: ID3D11Buffer,
     effects_buffer: ID3D11Buffer,
     stencil: compositor::Stencil,
@@ -192,7 +185,7 @@ impl D3d11Backend {
                 allocations: 3,
                 ..Default::default()
             },
-            pipeline: create_pipeline(device, &tacita_shaders::BUILTIN)?,
+            pipeline: create_pipeline(device)?,
             textures: TextureSet::new(device)?,
         })
     }
@@ -335,7 +328,7 @@ impl D3d11Backend {
             self.upload_instances()?;
         }
         self.write_projection(width / self.scale_factor, height / self.scale_factor)?;
-        self.bind_pipeline(target, width, height);
+        self.bind_pipeline(target, width, height)?;
 
         self.stats.uploaded_bytes = (if triangles {
             draw_data.vertices.len() * 20 + draw_data.indices.len() * 4
@@ -463,20 +456,19 @@ impl D3d11Backend {
                 unsafe {
                     self.context.RSSetScissorRects(Some(&[scissor]));
                     self.context.PSSetShaderResources(0, Some(&[Some(srv)]));
+                    let instanced =
+                        matches!(geometry, tacita::rendering::GeometryRange::Quads { .. });
+                    let program =
+                        self.pipeline
+                            .shaders
+                            .geometry(&self.device, self.color_mode, instanced)?;
+                    self.context.IASetInputLayout(&program.layout);
+                    self.context.VSSetShader(&program.vertex, None);
                     match geometry {
                         tacita::rendering::GeometryRange::Triangles {
                             first_index,
                             index_count,
                         } => {
-                            self.context.IASetInputLayout(&self.pipeline.input_layout);
-                            self.context.VSSetShader(
-                                if self.color_mode == ColorMode::Srgb {
-                                    &self.pipeline.managed_vertex
-                                } else {
-                                    &self.pipeline.vertex_shader
-                                },
-                                None,
-                            );
                             self.context.IASetVertexBuffers(
                                 0,
                                 1,
@@ -490,15 +482,6 @@ impl D3d11Backend {
                             first_instance,
                             instance_count,
                         } => {
-                            self.context.IASetInputLayout(&self.pipeline.quad_layout);
-                            self.context.VSSetShader(
-                                if self.color_mode == ColorMode::Srgb {
-                                    &self.pipeline.managed_quad_vertex
-                                } else {
-                                    &self.pipeline.quad_vertex
-                                },
-                                None,
-                            );
                             self.context.IASetVertexBuffers(
                                 0,
                                 1,
@@ -737,7 +720,13 @@ impl D3d11Backend {
         Ok(())
     }
 
-    fn bind_pipeline(&self, target: &ID3D11RenderTargetView, width: f32, height: f32) {
+    fn bind_pipeline(
+        &mut self,
+        target: &ID3D11RenderTargetView,
+        width: f32,
+        height: f32,
+    ) -> Result<(), BackendError> {
+        let pixel = self.pipeline.shaders.pixel(&self.device, self.color_mode)?;
         let viewport = D3D11_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
@@ -750,7 +739,6 @@ impl D3d11Backend {
             self.context.RSSetViewports(Some(&[viewport]));
             self.context
                 .OMSetRenderTargets(Some(&[Some(target.clone())]), None);
-            self.context.IASetInputLayout(&self.pipeline.input_layout);
             let stride = VERTEX_STRIDE;
             let offset = 0u32;
             self.context.IASetVertexBuffers(
@@ -764,24 +752,9 @@ impl D3d11Backend {
                 .IASetIndexBuffer(&self.pipeline.index_buffer, DXGI_FORMAT_R32_UINT, 0);
             self.context
                 .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            self.context.VSSetShader(
-                if self.color_mode == ColorMode::Srgb {
-                    &self.pipeline.managed_vertex
-                } else {
-                    &self.pipeline.vertex_shader
-                },
-                None,
-            );
             self.context
                 .VSSetConstantBuffers(0, Some(&[Some(self.pipeline.constant_buffer.clone())]));
-            self.context.PSSetShader(
-                if self.color_mode == ColorMode::Srgb {
-                    &self.pipeline.managed_pixel
-                } else {
-                    &self.pipeline.pixel_shader
-                },
-                None,
-            );
+            self.context.PSSetShader(pixel, None);
             self.context
                 .PSSetSamplers(0, Some(&[Some(self.pipeline.sampler.clone())]));
             self.context.GSSetShader(None, None);
@@ -791,6 +764,7 @@ impl D3d11Backend {
                 .OMSetDepthStencilState(&self.pipeline.depth_stencil_state, 0);
             self.context.RSSetState(&self.pipeline.rasterizer_state);
         }
+        Ok(())
     }
 }
 
@@ -821,25 +795,7 @@ fn create_device_with(
     ))
 }
 
-fn create_pipeline(
-    device: &Device,
-    variants: &[tacita_shaders::Variant; 2],
-) -> Result<Pipeline, BackendError> {
-    let [legacy, managed] = variants;
-    let vertex_shader = shader::vertex(device, &legacy.vertex)?;
-    let pixel_shader = shader::pixel(device, &legacy.pixel)?;
-    let managed_vertex = shader::vertex(device, &managed.vertex)?;
-    let managed_pixel = shader::pixel(device, &managed.pixel)?;
-    let mut input_layout = None;
-    unsafe { device.CreateInputLayout(&INPUT_LAYOUT, &legacy.vertex, Some(&mut input_layout)) }
-        .map_err(|e| BackendError::StateCreation("input layout", e))?;
-    let input_layout = input_layout.ok_or_else(|| {
-        BackendError::StateCreation(
-            "input layout",
-            windows::core::Error::from_hresult(E_UNEXPECTED),
-        )
-    })?;
-
+fn create_pipeline(device: &Device) -> Result<Pipeline, BackendError> {
     let constant_buffer = create_dynamic_buffer(device, 64, D3D11_BIND_CONSTANT_BUFFER)?;
     let effects_buffer = create_dynamic_buffer(
         device,
@@ -922,17 +878,10 @@ fn create_pipeline(
         create_dynamic_buffer(device, INITIAL_INDEX_CAPACITY * 4, D3D11_BIND_INDEX_BUFFER)?;
 
     Ok(Pipeline {
-        quad_vertex: shader::vertex(device, &legacy.quad)?,
-        managed_quad_vertex: shader::vertex(device, &managed.quad)?,
-        quad_layout: rendering_options::quad_layout(device, &legacy.quad)?,
+        shaders: shader::Cache::new(tacita_shaders::BUILTIN),
         quad_buffer: create_dynamic_buffer(device, 80 * 1024, D3D11_BIND_VERTEX_BUFFER)?,
         quad_capacity: 1024,
         premult_blend,
-        vertex_shader,
-        pixel_shader,
-        managed_vertex,
-        managed_pixel,
-        input_layout,
         constant_buffer,
         effects_buffer,
         stencil: compositor::Stencil::new(device)?,

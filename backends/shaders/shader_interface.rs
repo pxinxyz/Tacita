@@ -7,7 +7,7 @@ use windows::{
     },
 };
 fn failure() -> String {
-    "reload changes the renderer resource/uniform interface".into()
+    "reload changes the renderer shader interface".into()
 }
 fn reflect(blob: &[u8]) -> Result<ID3D11ShaderReflection, String> {
     let mut raw = std::ptr::null_mut();
@@ -77,6 +77,43 @@ pub(crate) fn compare(reference: &[u8], candidate: &[u8]) -> Result<(), String> 
     let candidate = reflect(candidate)?;
     let mut desc = D3D11_SHADER_DESC::default();
     unsafe { candidate.GetDesc(&mut desc) }.map_err(|e| e.to_string())?;
+    let mut original = D3D11_SHADER_DESC::default();
+    unsafe { reference.GetDesc(&mut original) }.map_err(|e| e.to_string())?;
+    if desc.InputParameters != original.InputParameters
+        || desc.OutputParameters != original.OutputParameters
+    {
+        return Err(failure());
+    }
+    for (n, get) in [
+        (
+            desc.InputParameters,
+            ID3D11ShaderReflection::GetInputParameterDesc as unsafe fn(_, _, _) -> _,
+        ),
+        (
+            desc.OutputParameters,
+            ID3D11ShaderReflection::GetOutputParameterDesc,
+        ),
+    ] {
+        for i in 0..n {
+            let mut a = D3D11_SIGNATURE_PARAMETER_DESC::default();
+            let mut b = D3D11_SIGNATURE_PARAMETER_DESC::default();
+            unsafe {
+                get(&reference, i, &mut a).map_err(|e| e.to_string())?;
+                get(&candidate, i, &mut b).map_err(|e| e.to_string())?;
+            }
+            if !names_equal(a.SemanticName, b.SemanticName)
+                || a.SemanticIndex != b.SemanticIndex
+                || a.Register != b.Register
+                || a.SystemValueType != b.SystemValueType
+                || a.ComponentType != b.ComponentType
+                || a.Mask != b.Mask
+                || a.Stream != b.Stream
+                || a.MinPrecision != b.MinPrecision
+            {
+                return Err(failure());
+            }
+        }
+    }
     if desc.BoundResources > 128 {
         return Err(failure());
     }
