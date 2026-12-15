@@ -329,7 +329,7 @@ impl Pipeline {
         width: u32,
         height: u32,
     ) -> Result<(), BackendError> {
-        self.sweep_retirements(sync);
+        self.sweep_retirements(sync)?;
         let mut ctx = UploadContext {
             device: &self.device,
             queue: &self.queue,
@@ -365,7 +365,7 @@ impl Pipeline {
         height: u32,
         encoding: crate::TextureEncoding,
     ) -> Result<(), BackendError> {
-        self.sweep_retirements(sync);
+        self.sweep_retirements(sync)?;
         let mut ctx = UploadContext {
             device: &self.device,
             queue: &self.queue,
@@ -390,7 +390,7 @@ impl Pipeline {
         id: TextureId,
         resource: &ID3D12Resource,
     ) -> Result<(), BackendError> {
-        self.sweep_retirements(sync);
+        self.sweep_retirements(sync)?;
         let mut ctx = UploadContext {
             device: &self.device,
             queue: &self.queue,
@@ -412,7 +412,7 @@ impl Pipeline {
                 "capture source aliases its output".into(),
             ));
         }
-        self.sweep_retirements(sync);
+        self.sweep_retirements(sync)?;
         let allocator: ID3D12CommandAllocator = unsafe {
             self.device
                 .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
@@ -467,8 +467,8 @@ impl Pipeline {
         Ok(())
     }
 
-    fn sweep_retirements(&mut self, sync: &FrameSync) {
-        let completed = sync.completed_value();
+    fn sweep_retirements(&mut self, sync: &FrameSync) -> Result<(), BackendError> {
+        let completed = sync.completed_value()?;
         while self
             .retired
             .front()
@@ -480,6 +480,7 @@ impl Pipeline {
                 }
             }
         }
+        Ok(())
     }
 
     fn wait_tracked(&mut self, sync: &FrameSync, value: u64) -> Result<(), BackendError> {
@@ -505,7 +506,7 @@ impl Pipeline {
         viewport_size: [f32; 2],
         options: RenderOptions<'_>,
     ) -> Result<(), BackendError> {
-        self.sweep_retirements(sync);
+        self.sweep_retirements(sync)?;
         let RenderOptions {
             sampled: sampled_target,
             clear,

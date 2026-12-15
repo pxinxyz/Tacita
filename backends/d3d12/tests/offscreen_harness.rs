@@ -25,14 +25,14 @@ fn fence_signal_wait_round_trip() {
     let first = sync.signal(&queue).expect("signal failed");
     sync.wait(first).expect("wait failed");
     assert!(
-        sync.completed_value() >= first,
+        sync.completed_value().unwrap() >= first,
         "the fence must reach the signaled value after wait"
     );
 
     let second = sync.signal(&queue).expect("second signal failed");
     assert_eq!(second, first + 1);
     sync.wait(second).expect("second wait failed");
-    assert!(sync.completed_value() >= second);
+    assert!(sync.completed_value().unwrap() >= second);
 }
 
 #[test]

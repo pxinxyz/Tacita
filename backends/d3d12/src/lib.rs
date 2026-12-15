@@ -26,6 +26,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R16G16B16A16_TYPELESS, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM,
     DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
 };
+use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
 
 pub use offscreen::OffscreenTarget;
@@ -36,6 +37,7 @@ pub use windows::Win32::Graphics::Direct3D12::{
 #[derive(Debug)]
 pub enum BackendError {
     DeviceCreation(windows::core::Error),
+    DeviceRemoved(windows::core::Error),
     CommandQueueCreation(windows::core::Error),
     FenceCreation(windows::core::Error),
     EventCreation(windows::core::Error),
@@ -55,10 +57,23 @@ pub enum BackendError {
     DescriptorHeapExhausted(u32),
 }
 
+impl BackendError {
+    fn with_device_reason(self, device: &Device) -> Self {
+        if matches!(self, Self::DeviceRemoved(_)) {
+            return self;
+        }
+        match unsafe { device.GetDeviceRemovedReason() } {
+            Err(reason) => Self::DeviceRemoved(reason),
+            Ok(()) => self,
+        }
+    }
+}
+
 impl fmt::Display for BackendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             BackendError::DeviceCreation(e) => write!(f, "D3D12 device creation failed: {e}"),
+            BackendError::DeviceRemoved(e) => write!(f, "D3D12 device removed: {e}"),
             BackendError::CommandQueueCreation(e) => {
                 write!(f, "command queue creation failed: {e}")
             }
@@ -97,6 +112,7 @@ impl std::error::Error for BackendError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             BackendError::DeviceCreation(e)
+            | BackendError::DeviceRemoved(e)
             | BackendError::CommandQueueCreation(e)
             | BackendError::FenceCreation(e)
             | BackendError::EventCreation(e)
@@ -248,6 +264,7 @@ impl TargetFormat {
 }
 
 pub struct FrameSync {
+    device: Device,
     fence: ID3D12Fence,
     event: HANDLE,
     next_value: u64,
@@ -255,11 +272,13 @@ pub struct FrameSync {
 
 impl FrameSync {
     pub fn new(device: &Device) -> Result<Self, BackendError> {
+        unsafe { device.GetDeviceRemovedReason() }.map_err(BackendError::DeviceRemoved)?;
         let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }
-            .map_err(BackendError::FenceCreation)?;
+            .map_err(|e| BackendError::FenceCreation(e).with_device_reason(device))?;
         let event = unsafe { CreateEventW(None, false, false, None) }
             .map_err(BackendError::EventCreation)?;
         Ok(Self {
+            device: device.clone(),
             fence,
             event,
             next_value: 1,
@@ -268,20 +287,30 @@ impl FrameSync {
 
     pub fn signal(&mut self, queue: &Queue) -> Result<u64, BackendError> {
         let value = self.next_value;
-        unsafe { queue.Signal(&self.fence, value) }.map_err(BackendError::SignalFailed)?;
+        if value == u64::MAX {
+            return Err(BackendError::SignalFailed(
+                windows::core::Error::from_hresult(E_UNEXPECTED),
+            ));
+        }
+        unsafe { queue.Signal(&self.fence, value) }
+            .map_err(|e| BackendError::SignalFailed(e).with_device_reason(&self.device))?;
+        self.completed_value()?;
         self.next_value += 1;
         Ok(value)
     }
 
     pub fn wait(&self, value: u64) -> Result<(), BackendError> {
-        if self.completed_value() < value {
-            unsafe { self.fence.SetEventOnCompletion(value, self.event) }
-                .map_err(|e| BackendError::WaitFailed(format!("SetEventOnCompletion: {e}")))?;
+        while self.completed_value()? < value {
+            unsafe { self.fence.SetEventOnCompletion(value, self.event) }.map_err(|e| {
+                BackendError::WaitFailed(format!("SetEventOnCompletion: {e}"))
+                    .with_device_reason(&self.device)
+            })?;
             let result = unsafe { WaitForSingleObject(self.event, INFINITE) };
             if result != WAIT_OBJECT_0 {
                 return Err(BackendError::WaitFailed(format!(
                     "WaitForSingleObject returned {result:?}"
-                )));
+                ))
+                .with_device_reason(&self.device));
             }
         }
         Ok(())
@@ -292,8 +321,17 @@ impl FrameSync {
         self.wait(value)
     }
 
-    pub fn completed_value(&self) -> u64 {
-        unsafe { self.fence.GetCompletedValue() }
+    pub fn completed_value(&self) -> Result<u64, BackendError> {
+        match unsafe { self.fence.GetCompletedValue() } {
+            u64::MAX => {
+                unsafe { self.device.GetDeviceRemovedReason() }
+                    .map_err(BackendError::DeviceRemoved)?;
+                Err(BackendError::DeviceRemoved(
+                    windows::core::Error::from_hresult(DXGI_ERROR_DEVICE_REMOVED),
+                ))
+            }
+            value => Ok(value),
+        }
     }
 
     pub fn last_signaled_value(&self) -> u64 {
@@ -322,7 +360,8 @@ pub struct D3d12Backend {
 impl D3d12Backend {
     pub fn new(device: &Device, queue: &Queue) -> Result<Self, BackendError> {
         let mut sync = FrameSync::new(device)?;
-        let pipeline = pipeline::Pipeline::new(device, queue, &mut sync)?;
+        let pipeline = pipeline::Pipeline::new(device, queue, &mut sync)
+            .map_err(|e| e.with_device_reason(device))?;
         Ok(Self {
             device: device.clone(),
             queue: queue.clone(),
@@ -349,7 +388,7 @@ impl D3d12Backend {
             NodeMask: 0,
         };
         let queue: Queue = unsafe { device.CreateCommandQueue(&queue_desc) }
-            .map_err(BackendError::CommandQueueCreation)?;
+            .map_err(|e| BackendError::CommandQueueCreation(e).with_device_reason(&device))?;
 
         let backend = Self::new(&device, &queue)?;
         Ok((backend, device, queue))
@@ -379,6 +418,7 @@ impl D3d12Backend {
     ) -> Result<(), BackendError> {
         self.pipeline
             .upload_atlas(&mut self.sync, pixels, width, height)
+            .map_err(|e| e.with_device_reason(&self.device))
     }
 
     pub fn add_host_texture(
@@ -390,6 +430,7 @@ impl D3d12Backend {
     ) -> Result<(), BackendError> {
         self.pipeline
             .add_host_texture(&mut self.sync, id, rgba, width, height)
+            .map_err(|e| e.with_device_reason(&self.device))
     }
 
     pub fn add_gpu_texture(
@@ -397,7 +438,9 @@ impl D3d12Backend {
         id: TextureId,
         resource: &ID3D12Resource,
     ) -> Result<(), BackendError> {
-        self.pipeline.add_gpu_texture(&mut self.sync, id, resource)
+        self.pipeline
+            .add_gpu_texture(&mut self.sync, id, resource)
+            .map_err(|e| e.with_device_reason(&self.device))
     }
 
     pub fn set_scale_factor(&mut self, scale: f32) -> Result<(), BackendError> {
@@ -449,8 +492,10 @@ impl D3d12Backend {
         self.pipeline.set_texture_alpha_mode(id, mode)
     }
     pub fn set_sample_count(&mut self, samples: u32) -> Result<(), BackendError> {
+        self.sync.completed_value()?;
         self.pipeline
-            .ensure_raster(samples, TargetFormat::rgba8(self.color_mode))?;
+            .ensure_raster(samples, TargetFormat::rgba8(self.color_mode))
+            .map_err(|e| e.with_device_reason(&self.device))?;
         self.sample_count = samples;
         Ok(())
     }
@@ -461,7 +506,10 @@ impl D3d12Backend {
         (shader::VERTEX_SHADER_SOURCE, shader::PIXEL_SHADER_SOURCE)
     }
     pub fn reload_shaders(&mut self, vertex: &str, pixel: &str) -> Result<(), BackendError> {
-        self.pipeline.reload_shaders(&self.sync, vertex, pixel)
+        self.sync.completed_value()?;
+        self.pipeline
+            .reload_shaders(&self.sync, vertex, pixel)
+            .map_err(|e| e.with_device_reason(&self.device))
     }
     pub fn set_color_mode(&mut self, mode: ColorMode) {
         self.color_mode = mode;
@@ -497,6 +545,7 @@ impl D3d12Backend {
     ) -> Result<(), BackendError> {
         self.pipeline
             .add_host_texture_encoded(&mut self.sync, id, rgba, width, height, encoding)
+            .map_err(|e| e.with_device_reason(&self.device))
     }
 
     pub fn render(
@@ -543,18 +592,20 @@ impl D3d12Backend {
         viewport_size: [f32; 2],
         target_format: TargetFormat,
     ) -> Result<(), BackendError> {
-        self.pipeline.render(
-            &mut self.sync,
-            draw_data,
-            rtv,
-            viewport_size,
-            pipeline::RenderOptions {
-                target_format,
-                scale_factor: self.scale_factor,
-                sample_count: self.sample_count,
-                ..Default::default()
-            },
-        )
+        self.pipeline
+            .render(
+                &mut self.sync,
+                draw_data,
+                rtv,
+                viewport_size,
+                pipeline::RenderOptions {
+                    target_format,
+                    scale_factor: self.scale_factor,
+                    sample_count: self.sample_count,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.with_device_reason(&self.device))
     }
 
     pub fn retirement_queue_len(&self) -> usize {

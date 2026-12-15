@@ -42,6 +42,7 @@ impl OffscreenTarget {
         format: DXGI_FORMAT,
     ) -> Result<Self, BackendError> {
         crate::TargetFormat::resolve(format, format, crate::ColorMode::Legacy)?;
+        unsafe { device.GetDeviceRemovedReason() }.map_err(BackendError::DeviceRemoved)?;
         let texture_desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Alignment: 0,
@@ -78,7 +79,7 @@ impl OffscreenTarget {
                 &mut texture,
             )
         }
-        .map_err(BackendError::TextureCreation)?;
+        .map_err(|e| BackendError::TextureCreation(e).with_device_reason(device))?;
         let texture = expect_resource(texture, BackendError::TextureCreation)?;
 
         let rtv_heap_desc = D3D12_DESCRIPTOR_HEAP_DESC {
@@ -88,7 +89,7 @@ impl OffscreenTarget {
             NodeMask: 0,
         };
         let rtv_heap: ID3D12DescriptorHeap = unsafe { device.CreateDescriptorHeap(&rtv_heap_desc) }
-            .map_err(BackendError::DescriptorHeapCreation)?;
+            .map_err(|e| BackendError::DescriptorHeapCreation(e).with_device_reason(device))?;
         let rtv = unsafe { rtv_heap.GetCPUDescriptorHandleForHeapStart() };
         unsafe { device.CreateRenderTargetView(&texture, None, rtv) };
 
@@ -136,18 +137,20 @@ impl OffscreenTarget {
                 &mut readback,
             )
         }
-        .map_err(BackendError::BufferCreation)?;
+        .map_err(|e| BackendError::BufferCreation(e).with_device_reason(device))?;
         let readback = expect_resource(readback, BackendError::BufferCreation)?;
 
         let allocator: ID3D12CommandAllocator =
-            unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) }
-                .map_err(BackendError::CommandAllocatorCreation)?;
+            unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) }.map_err(
+                |e| BackendError::CommandAllocatorCreation(e).with_device_reason(device),
+            )?;
         let list: ID3D12GraphicsCommandList = unsafe {
             device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)
         }
-        .map_err(BackendError::CommandListCreation)?;
-        unsafe { list.Close() }
-            .map_err(|e| BackendError::CommandRecording("command list close", e))?;
+        .map_err(|e| BackendError::CommandListCreation(e).with_device_reason(device))?;
+        unsafe { list.Close() }.map_err(|e| {
+            BackendError::CommandRecording("command list close", e).with_device_reason(device)
+        })?;
 
         Ok(Self {
             texture,
@@ -184,14 +187,13 @@ impl OffscreenTarget {
         sync: &mut FrameSync,
         color: [f32; 4],
     ) -> Result<(), BackendError> {
-        self.record(queue, |list| unsafe {
+        self.record(queue, sync, |list| unsafe {
             list.ClearRenderTargetView(self.rtv, &color, None);
-        })?;
-        sync.signal_and_wait(queue)
+        })
     }
 
     pub fn readback(&self, queue: &Queue, sync: &mut FrameSync) -> Result<Vec<u8>, BackendError> {
-        self.record(queue, |list| unsafe {
+        self.record(queue, sync, |list| unsafe {
             record_transition_barrier(
                 list,
                 &self.texture,
@@ -222,7 +224,6 @@ impl OffscreenTarget {
                 D3D12_RESOURCE_STATE_RENDER_TARGET,
             );
         })?;
-        sync.signal_and_wait(queue)?;
 
         let pixel_bytes =
             if self.readback_footprint.Footprint.Format == DXGI_FORMAT_R16G16B16A16_FLOAT {
@@ -236,7 +237,7 @@ impl OffscreenTarget {
             let mut data = std::ptr::null_mut();
             self.readback
                 .Map(0, None, Some(&mut data))
-                .map_err(BackendError::MapFailed)?;
+                .map_err(|e| BackendError::MapFailed(e).with_device_reason(&sync.device))?;
             if data.is_null() {
                 self.readback.Unmap(0, None);
                 return Err(BackendError::MapFailed(windows::core::Error::from_hresult(
@@ -258,22 +259,27 @@ impl OffscreenTarget {
     fn record(
         &self,
         queue: &Queue,
+        sync: &mut FrameSync,
         f: impl FnOnce(&ID3D12GraphicsCommandList),
     ) -> Result<(), BackendError> {
+        sync.completed_value()?;
         unsafe {
-            self.allocator
-                .Reset()
-                .map_err(|e| BackendError::CommandRecording("command allocator reset", e))?;
-            self.list
-                .Reset(&self.allocator, None)
-                .map_err(|e| BackendError::CommandRecording("command list reset", e))?;
+            self.allocator.Reset().map_err(|e| {
+                BackendError::CommandRecording("command allocator reset", e)
+                    .with_device_reason(&sync.device)
+            })?;
+            self.list.Reset(&self.allocator, None).map_err(|e| {
+                BackendError::CommandRecording("command list reset", e)
+                    .with_device_reason(&sync.device)
+            })?;
             f(&self.list);
-            self.list
-                .Close()
-                .map_err(|e| BackendError::CommandRecording("command list close", e))?;
+            self.list.Close().map_err(|e| {
+                BackendError::CommandRecording("command list close", e)
+                    .with_device_reason(&sync.device)
+            })?;
             let list: ID3D12CommandList = self.list.clone().into();
             queue.ExecuteCommandLists(&[Some(list)]);
         }
-        Ok(())
+        sync.signal_and_wait(queue)
     }
 }

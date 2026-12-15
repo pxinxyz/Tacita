@@ -79,7 +79,7 @@ impl Target {
                 &mut resource,
             )
         }
-        .map_err(BackendError::TextureCreation)?;
+        .map_err(|e| BackendError::TextureCreation(e).with_device_reason(device))?;
         let resource = expect_resource(resource, BackendError::TextureCreation)?;
         let heap: ID3D12DescriptorHeap = unsafe {
             device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
@@ -92,7 +92,7 @@ impl Target {
                 ..Default::default()
             })
         }
-        .map_err(BackendError::DescriptorHeapCreation)?;
+        .map_err(|e| BackendError::DescriptorHeapCreation(e).with_device_reason(device))?;
         let handle = unsafe { heap.GetCPUDescriptorHandleForHeapStart() };
         unsafe {
             if stencil {
@@ -144,7 +144,8 @@ impl BackdropCapture {
             ));
         }
         let mut owner: Option<Device> = None;
-        unsafe { source.GetDevice(&mut owner) }.map_err(BackendError::TextureCreation)?;
+        unsafe { source.GetDevice(&mut owner) }
+            .map_err(|e| BackendError::TextureCreation(e).with_device_reason(&backend.device))?;
         if owner.as_ref() != Some(&backend.device) {
             return Err(BackendError::InvalidTextureData(
                 "capture device mismatch".into(),
@@ -163,7 +164,8 @@ impl BackdropCapture {
         if let Some(target) = &self.target {
             backend
                 .pipeline
-                .capture(&mut backend.sync, source, &target.resource)?;
+                .capture(&mut backend.sync, source, &target.resource)
+                .map_err(|e| e.with_device_reason(&backend.device))?;
         }
         Ok(self.id)
     }
@@ -226,7 +228,7 @@ impl PostProcessor {
                     },
                 );
                 backend.set_alpha_mode(previous_alpha);
-                result?;
+                result.map_err(|e| e.with_device_reason(&backend.device))?;
                 backend.set_texture_alpha_mode(self.ids[i], crate::AlphaMode::Straight)?;
             }
         }
@@ -271,7 +273,11 @@ impl RenderTexture {
             ));
         }
         let target_format = crate::TargetFormat::rgba8(mode);
-        backend.pipeline.ensure_raster(samples, target_format)?;
+        backend.sync.completed_value()?;
+        backend
+            .pipeline
+            .ensure_raster(samples, target_format)
+            .map_err(|e| e.with_device_reason(&backend.device))?;
         let format = target_format.view;
         let target = Target::new(&backend.device, size, format, false)?;
         let multisampled = if samples > 1 {
@@ -325,7 +331,7 @@ impl RenderTexture {
         }
         let mut owner: Option<Device> = None;
         unsafe { self.target.resource.GetDevice(&mut owner) }
-            .map_err(BackendError::TextureCreation)?;
+            .map_err(|e| BackendError::TextureCreation(e).with_device_reason(&backend.device))?;
         if owner.as_ref() != Some(&backend.device) {
             return Err(BackendError::InvalidTextureData(
                 "render target device mismatch".into(),
@@ -335,26 +341,29 @@ impl RenderTexture {
             backend.add_gpu_texture(self.id, &self.target.resource)?;
         }
         let clear = backend.alpha_mode().clear_color(clear);
-        backend.pipeline.render(
-            &mut backend.sync,
-            draw,
-            self.multisampled.as_ref().unwrap_or(&self.target).handle,
-            self.target.size.map(|v| v as f32),
-            crate::pipeline::RenderOptions {
-                sampled: Some(&self.multisampled.as_ref().unwrap_or(&self.target).resource),
-                clear: Some(clear),
-                scale_factor: backend.scale_factor,
-                sample_count: self.multisampled.as_ref().map_or(1, |t| t.samples),
-                resolve: self
-                    .multisampled
-                    .as_ref()
-                    .map(|_| (&self.target.resource, self.target.format)),
-                target_format: crate::TargetFormat {
-                    view: self.target.format,
-                    managed: self.target.format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+        backend
+            .pipeline
+            .render(
+                &mut backend.sync,
+                draw,
+                self.multisampled.as_ref().unwrap_or(&self.target).handle,
+                self.target.size.map(|v| v as f32),
+                crate::pipeline::RenderOptions {
+                    sampled: Some(&self.multisampled.as_ref().unwrap_or(&self.target).resource),
+                    clear: Some(clear),
+                    scale_factor: backend.scale_factor,
+                    sample_count: self.multisampled.as_ref().map_or(1, |t| t.samples),
+                    resolve: self
+                        .multisampled
+                        .as_ref()
+                        .map(|_| (&self.target.resource, self.target.format)),
+                    target_format: crate::TargetFormat {
+                        view: self.target.format,
+                        managed: self.target.format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+                    },
                 },
-            },
-        )?;
+            )
+            .map_err(|e| e.with_device_reason(&backend.device))?;
         backend.set_texture_alpha_mode(self.id, backend.alpha_mode())?;
         Ok(())
     }
