@@ -94,7 +94,7 @@ impl Renderer {
         alpha: AlphaMode,
         optimization: DrawOptimization,
     ) -> Result<(), String> {
-        if ![1, 2, 4, 8]
+        if !tacita::rendering::SAMPLE_COUNTS
             .into_iter()
             .zip(self.supported_samples)
             .any(|(count, available)| count == samples && available)
@@ -186,7 +186,7 @@ impl Renderer {
                             wgpu::TextureFormat::Rgba8UnormSrgb
                         },
                         mode,
-                        1,
+                        samples,
                         instance != 0,
                     )
                 })

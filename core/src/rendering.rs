@@ -101,8 +101,10 @@ pub fn alpha_flags(input: AlphaMode, output: AlphaMode, secondary: AlphaMode) ->
         | (u32::from(secondary == AlphaMode::Premultiplied) << 2)
 }
 
+pub const SAMPLE_COUNTS: [u32; 4] = [1, 2, 4, 8];
+
 pub fn valid_sample_count(samples: u32) -> bool {
-    matches!(samples, 1 | 2 | 4 | 8)
+    SAMPLE_COUNTS.contains(&samples)
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ColorMode {

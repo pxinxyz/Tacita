@@ -44,6 +44,7 @@ mod rendering_options;
 use crate::texture::{TextureSet, UploadContext};
 use crate::TargetFormat;
 use crate::{expect_resource, BackendError, Device, FrameSync, Queue, FRAMES_IN_FLIGHT};
+pub(crate) use rendering_options::check_samples;
 use rendering_options::{PsoConfig, RasterSet};
 
 const VERTEX_STRIDE: u32 = 20;

@@ -107,7 +107,11 @@ pub(super) fn instance_bytes(values: &[tacita::rendering::QuadInstance]) -> &[u8
         std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), core::mem::size_of_val(values))
     }
 }
-fn check_samples(device: &Device, samples: u32, view: DXGI_FORMAT) -> Result<(), BackendError> {
+pub(crate) fn check_samples(
+    device: &Device,
+    samples: u32,
+    view: DXGI_FORMAT,
+) -> Result<(), BackendError> {
     if !tacita::rendering::valid_sample_count(samples) {
         return Err(BackendError::InvalidTextureData(
             "sample count must be 1, 2, 4 or 8".into(),

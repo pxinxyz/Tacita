@@ -22,6 +22,8 @@ struct RenderTarget {
     id: TextureId,
     texture: wgpu::Texture,
     mode: tacita::rendering::ColorMode,
+    multisample: Option<wgpu::TextureView>,
+    samples: u32,
     stencil: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 
@@ -311,15 +313,22 @@ impl Renderer {
             raster: None,
             pipeline_layout,
             shader_source: SHADER.into(),
-            supported_samples: [1, 2, 4, 8].map(|n| {
-                adapter
-                    .get_texture_format_features(format)
+            supported_samples: tacita::rendering::SAMPLE_COUNTS.map(|n| {
+                [
+                    format,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    wgpu::TextureFormat::Rgba8UnormSrgb,
+                ]
+                .into_iter()
+                .all(|color| {
+                    let flags = adapter.get_texture_format_features(color).flags;
+                    flags.sample_count_supported(n)
+                        && (n == 1
+                            || flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE))
+                }) && adapter
+                    .get_texture_format_features(wgpu::TextureFormat::Depth24PlusStencil8)
                     .flags
                     .sample_count_supported(n)
-                    && adapter
-                        .get_texture_format_features(wgpu::TextureFormat::Depth24PlusStencil8)
-                        .flags
-                        .sample_count_supported(n)
             }),
             msaa: None,
             instance_buffer: renderer_options::instance_buffer(&device, 4096),
@@ -473,7 +482,10 @@ impl Renderer {
         if index.is_none()
             || index.is_some_and(|i| {
                 let t = &self.targets[i];
-                t.texture.width() != size[0] || t.texture.height() != size[1] || t.mode != mode
+                t.texture.width() != size[0]
+                    || t.texture.height() != size[1]
+                    || t.mode != mode
+                    || t.samples != self.sample_count
             })
         {
             if index.is_none() && self.targets.len() >= 16 {
@@ -511,7 +523,23 @@ impl Renderer {
             self.host_textures.retain(|(key, _)| *key != id.0);
             self.host_textures.push((id.0, bg));
             self.effects.add_texture(id, &texture);
+            let multisample = (self.sample_count > 1).then(|| {
+                self.device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("GUI offscreen MSAA"),
+                        size: texture.size(),
+                        mip_level_count: 1,
+                        sample_count: self.sample_count,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: texture.format(),
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        view_formats: &[],
+                    })
+                    .create_view(&Default::default())
+            });
             let target = RenderTarget {
+                multisample,
+                samples: self.sample_count,
                 id,
                 texture,
                 mode,
@@ -535,7 +563,7 @@ impl Renderer {
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
-                sample_count: 1,
+                sample_count: self.sample_count,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Depth24PlusStencil8,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -591,9 +619,9 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("GUI offscreen"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: target.multisample.as_ref().unwrap_or(&view),
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target: target.multisample.as_ref().map(|_| &view),
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
                             r: clear[0],

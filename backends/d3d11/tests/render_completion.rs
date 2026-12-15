@@ -416,3 +416,23 @@ fn analytic_strokes_keep_fractional_ink_and_blend_crossings_once() {
     assert_eq!(pixel(&crossing, 6, 8)[0], 128);
     assert_eq!(pixel(&crossing, 4, 8)[0], 0);
 }
+
+#[test]
+fn configured_sample_count_is_validated_and_inherited() {
+    let mut h = Harness::new();
+    let available = h.backend.supported_samples(ColorMode::Legacy);
+    assert!(available[0]);
+    for (n, ok) in tacita::rendering::SAMPLE_COUNTS.into_iter().zip(available) {
+        let previous = h.backend.sample_count();
+        assert_eq!(h.backend.set_sample_count(n).is_ok(), ok);
+        if !ok {
+            assert_eq!(h.backend.sample_count(), previous);
+            continue;
+        }
+        assert!(h.backend.set_sample_count(3).is_err());
+        assert_eq!(h.backend.sample_count(), n);
+        let target =
+            RenderTexture::new(&mut h.backend, TextureId(u64::from(20 + n)), [64; 2]).unwrap();
+        assert_eq!(target.sample_count(), n);
+    }
+}

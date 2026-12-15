@@ -274,7 +274,7 @@ impl RenderTexture {
         size: [u32; 2],
         mode: crate::ColorMode,
     ) -> Result<Self, BackendError> {
-        Self::new_multisampled(backend, id, size, mode, 1)
+        Self::new_multisampled(backend, id, size, mode, backend.sample_count())
     }
     pub fn new_multisampled(
         backend: &mut D3d12Backend,
@@ -298,28 +298,7 @@ impl RenderTexture {
             .ensure_raster(samples, target_format)
             .map_err(|e| e.with_device_reason(&backend.device))?;
         let format = target_format.view;
-        if samples > 1 {
-            let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
-                Format: format,
-                ..Default::default()
-            };
-            unsafe {
-                backend.device.CheckFeatureSupport(
-                    D3D12_FEATURE_FORMAT_SUPPORT,
-                    (&mut support as *mut D3D12_FEATURE_DATA_FORMAT_SUPPORT).cast(),
-                    core::mem::size_of_val(&support) as u32,
-                )
-            }
-            .map_err(|e| BackendError::TextureCreation(e).with_device_reason(&backend.device))?;
-            if !support
-                .Support1
-                .contains(D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RESOLVE)
-            {
-                return Err(BackendError::InvalidTextureData(
-                    "unsupported multisample resolve format".into(),
-                ));
-            }
-        }
+        backend.check_samples(mode, samples)?;
         let target = Target::new(&backend.device, size, format, false)?;
         let multisampled = if samples > 1 {
             Some(Target::new_samples(
@@ -407,6 +386,40 @@ impl RenderTexture {
             )
             .map_err(|e| e.with_device_reason(&backend.device))?;
         backend.set_texture_alpha_mode(self.id, backend.alpha_mode())?;
+        Ok(())
+    }
+}
+
+impl D3d12Backend {
+    pub fn supported_samples(&self, mode: crate::ColorMode) -> [bool; 4] {
+        tacita::rendering::SAMPLE_COUNTS.map(|n| self.check_samples(mode, n).is_ok())
+    }
+
+    fn check_samples(&self, mode: crate::ColorMode, samples: u32) -> Result<(), BackendError> {
+        let format = crate::TargetFormat::rgba8(mode).view;
+        crate::pipeline::check_samples(&self.device, samples, format)?;
+        if samples > 1 {
+            let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+                Format: format,
+                ..Default::default()
+            };
+            unsafe {
+                self.device.CheckFeatureSupport(
+                    D3D12_FEATURE_FORMAT_SUPPORT,
+                    (&mut support as *mut D3D12_FEATURE_DATA_FORMAT_SUPPORT).cast(),
+                    core::mem::size_of_val(&support) as u32,
+                )
+            }
+            .map_err(|e| BackendError::TextureCreation(e).with_device_reason(&self.device))?;
+            if !support
+                .Support1
+                .contains(D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RESOLVE)
+            {
+                return Err(BackendError::InvalidTextureData(
+                    "unsupported multisample resolve format".into(),
+                ));
+            }
+        }
         Ok(())
     }
 }

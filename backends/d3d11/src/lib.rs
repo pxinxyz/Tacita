@@ -159,6 +159,7 @@ pub struct D3d11Backend {
     texture_alpha: Vec<(TextureId, AlphaMode)>,
     color_mode: ColorMode,
     scale_factor: f32,
+    requested_samples: Option<u32>,
     timer: timing::GpuTimer,
     vertex_pool: Vec<(u32, ID3D11Buffer)>,
     index_pool: Vec<(u32, ID3D11Buffer)>,
@@ -181,6 +182,7 @@ impl D3d11Backend {
             filters: Default::default(),
             texture_alpha: Vec::new(),
             scale_factor: 1.,
+            requested_samples: None,
             timer: timing::GpuTimer::new(device)?,
             vertex_pool: Vec::new(),
             index_pool: Vec::new(),
@@ -300,16 +302,43 @@ impl D3d11Backend {
         Ok(())
     }
 
+    pub fn set_sample_count(&mut self, samples: u32) -> Result<(), BackendError> {
+        self.check_samples(self.color_mode, samples)?;
+        self.requested_samples = Some(samples);
+        Ok(())
+    }
+    pub fn sample_count(&self) -> u32 {
+        self.requested_samples.unwrap_or(1)
+    }
+    pub fn follow_target_samples(&mut self) {
+        self.requested_samples = None;
+    }
+
     pub fn render(
         &mut self,
         draw_data: &DrawData,
         target: &ID3D11RenderTargetView,
         viewport_size: [f32; 2],
     ) -> Result<(), BackendError> {
+        self.render_target(draw_data, target, viewport_size, self.requested_samples)
+    }
+
+    fn render_target(
+        &mut self,
+        draw_data: &DrawData,
+        target: &ID3D11RenderTargetView,
+        viewport_size: [f32; 2],
+        expected: Option<u32>,
+    ) -> Result<(), BackendError> {
         let [width, height] = viewport_size;
         let stencil_active = draw_data.effects.iter().any(|e| e.stencil != [0; 2]);
         let (attachment_size, samples) =
             rendering_options::target_layout(&self.device, target, viewport_size, stencil_active)?;
+        if expected.is_some_and(|count| count != samples) {
+            return Err(BackendError::InvalidTextureData(
+                "render target sample count mismatch".into(),
+            ));
+        }
         if width == 0.0 || height == 0.0 || draw_data.vertices.is_empty() {
             return Ok(());
         }

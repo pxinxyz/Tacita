@@ -186,10 +186,11 @@ impl PostProcessor {
                 let previous_alpha = backend.alpha_mode();
                 backend.scale_factor = 1.;
                 backend.set_alpha_mode(crate::AlphaMode::Straight);
-                let result = backend.render(
+                let result = backend.render_target(
                     &packet.draw_data(),
                     &target.view,
                     [step.size[0] as f32, step.size[1] as f32],
+                    None,
                 );
                 backend.scale_factor = previous_scale;
                 backend.set_alpha_mode(previous_alpha);
@@ -330,7 +331,7 @@ impl RenderTexture {
         size: [u32; 2],
         mode: crate::ColorMode,
     ) -> Result<Self, BackendError> {
-        Self::new_multisampled(backend, id, size, mode, 1)
+        Self::new_multisampled(backend, id, size, mode, backend.sample_count())
     }
     pub fn new_multisampled(
         backend: &mut D3d11Backend,
@@ -339,11 +340,6 @@ impl RenderTexture {
         mode: crate::ColorMode,
         samples: u32,
     ) -> Result<Self, BackendError> {
-        if !tacita::rendering::valid_sample_count(samples) {
-            return Err(BackendError::InvalidTextureData(
-                "sample count must be 1, 2, 4 or 8".into(),
-            ));
-        }
         if id.0 < 2 {
             return Err(BackendError::ReservedTextureId(id.0));
         }
@@ -353,36 +349,7 @@ impl RenderTexture {
             ));
         }
         let format = rgba8(mode);
-        if samples > 1
-            && unsafe { backend.device.CheckFormatSupport(format) }
-                .map_err(BackendError::TextureCreation)?
-                & D3D11_FORMAT_SUPPORT_MULTISAMPLE_RESOLVE.0 as u32
-                == 0
-        {
-            return Err(BackendError::InvalidTextureData(
-                "unsupported multisample resolve format".into(),
-            ));
-        }
-        if samples > 1
-            && (unsafe {
-                backend
-                    .device
-                    .CheckMultisampleQualityLevels(format, samples)
-            }
-            .map_err(BackendError::TextureCreation)?
-                == 0
-                || unsafe {
-                    backend
-                        .device
-                        .CheckMultisampleQualityLevels(DXGI_FORMAT_D24_UNORM_S8_UINT, samples)
-                }
-                .map_err(BackendError::TextureCreation)?
-                    == 0)
-        {
-            return Err(BackendError::InvalidTextureData(
-                "unsupported color/stencil sample count".into(),
-            ));
-        }
+        backend.check_samples(mode, samples)?;
         let target = Target::new(&backend.device, size, format)?;
         let multisampled = if samples > 1 {
             Some(Target::new_samples(&backend.device, size, format, samples)?)
@@ -454,10 +421,11 @@ impl RenderTexture {
         } else {
             crate::ColorMode::Legacy
         };
-        let result = backend.render(
+        let result = backend.render_target(
             draw,
             &self.multisampled.as_ref().unwrap_or(&self.target).view,
             self.target.size.map(|v| v as f32),
+            None,
         );
         backend.color_mode = previous;
         unsafe {
@@ -481,5 +449,50 @@ impl RenderTexture {
             backend.set_texture_alpha_mode(self.id, backend.alpha_mode())?;
         }
         result
+    }
+}
+
+impl D3d11Backend {
+    pub fn supported_samples(&self, mode: crate::ColorMode) -> [bool; 4] {
+        tacita::rendering::SAMPLE_COUNTS.map(|n| self.check_samples(mode, n).is_ok())
+    }
+
+    pub(super) fn check_samples(
+        &self,
+        mode: crate::ColorMode,
+        samples: u32,
+    ) -> Result<(), BackendError> {
+        if !tacita::rendering::valid_sample_count(samples) {
+            return Err(BackendError::InvalidTextureData(
+                "sample count must be 1, 2, 4 or 8".into(),
+            ));
+        }
+        let format = rgba8(mode);
+        if samples > 1
+            && unsafe { self.device.CheckFormatSupport(format) }
+                .map_err(BackendError::TextureCreation)?
+                & D3D11_FORMAT_SUPPORT_MULTISAMPLE_RESOLVE.0 as u32
+                == 0
+        {
+            return Err(BackendError::InvalidTextureData(
+                "unsupported multisample resolve format".into(),
+            ));
+        }
+        if samples > 1
+            && (unsafe { self.device.CheckMultisampleQualityLevels(format, samples) }
+                .map_err(BackendError::TextureCreation)?
+                == 0
+                || unsafe {
+                    self.device
+                        .CheckMultisampleQualityLevels(DXGI_FORMAT_D24_UNORM_S8_UINT, samples)
+                }
+                .map_err(BackendError::TextureCreation)?
+                    == 0)
+        {
+            return Err(BackendError::InvalidTextureData(
+                "unsupported color/stencil sample count".into(),
+            ));
+        }
+        Ok(())
     }
 }
