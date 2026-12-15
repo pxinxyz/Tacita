@@ -287,17 +287,22 @@ impl Renderer {
                 self.texture_alpha_mode(effect.mask_texture(3).unwrap_or(TextureId::WHITE)),
             )
     }
-    pub(super) fn needs_alpha(&self, draw: &DrawData) -> bool {
-        self.alpha_mode != AlphaMode::Straight
-            || draw
-                .commands
-                .iter()
-                .any(|cmd| self.texture_alpha_mode(cmd.texture) != AlphaMode::Straight)
-            || draw.effects.iter().any(|e| {
-                self.texture_alpha_mode(e.mask_texture(3).unwrap_or(TextureId::WHITE))
-                    != AlphaMode::Straight
-            })
+    pub(super) fn prepare_effects(&mut self, draw: &DrawData, overlay: bool) {
+        let mut plan = std::mem::take(&mut self.effects.plan);
+        plan.prepare(
+            draw,
+            overlay.then_some(self.overlay_flags()),
+            |texture, effect| self.command_alpha(texture, effect),
+        );
+        self.effects.plan = plan;
+        self.effects
+            .prepare_alpha(&self.device, &mut self.frame, draw, &self.filters);
     }
+
+    pub(super) fn overlay_flags(&self) -> u32 {
+        u32::from(self.alpha_mode == AlphaMode::Premultiplied) << 1
+    }
+
     pub(super) fn surface_pipeline(&self, instanced: bool, mode: usize) -> &wgpu::RenderPipeline {
         if let Some(bundle) = &self.raster {
             &bundle.surface[usize::from(instanced)][mode]

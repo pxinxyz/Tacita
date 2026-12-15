@@ -625,14 +625,7 @@ impl Renderer {
             self.targets[index].stencil = Some((texture, view));
         }
         self.prepare_plan(draw, scale)?;
-        let banks = tacita::rendering::EffectBanks::new(
-            self.needs_alpha(draw),
-            draw.commands
-                .iter()
-                .any(|cmd| self.filters.flags(self.source_texture(cmd.texture)) != 0),
-        );
-        self.effects
-            .prepare_alpha(&self.device, &mut self.frame, draw, banks, &self.filters);
+        self.prepare_effects(draw, false);
         let triangles = !self.optimization.enabled()
             || self
                 .plan
@@ -1057,14 +1050,10 @@ impl Renderer {
             eprintln!("[demo] {error}");
             return;
         }
-        let banks = tacita::rendering::EffectBanks::new(
-            self.needs_alpha(draw),
-            draw.commands
-                .iter()
-                .any(|cmd| self.filters.flags(self.source_texture(cmd.texture)) != 0),
+        self.prepare_effects(
+            draw,
+            !chrome.indices.is_empty() || !cursor.indices.is_empty(),
         );
-        self.effects
-            .prepare_alpha(&self.device, &mut self.frame, draw, banks, &self.filters);
         self.ensure_msaa();
         let stencil_active = draw.effects.iter().any(|e| e.stencil != [0; 2]);
         if stencil_active
@@ -1316,14 +1305,8 @@ impl Renderer {
             pass.set_stencil_reference(0);
             if !chrome.indices.is_empty() {
                 pass.set_bind_group(0, &self.bind_group, &[]);
-                if let Some((effects, offset)) = self.effects.binding_alpha(
-                    0,
-                    if self.alpha_mode == AlphaMode::Premultiplied {
-                        2
-                    } else {
-                        0
-                    },
-                ) {
+                if let Some((effects, offset)) = self.effects.binding_alpha(0, self.overlay_flags())
+                {
                     pass.set_bind_group(1, effects, &[offset]);
                 }
                 pass.set_scissor_rect(0, 0, self.config.width, self.config.height);
@@ -1336,14 +1319,8 @@ impl Renderer {
             }
             if !cursor.indices.is_empty() {
                 pass.set_bind_group(0, &self.bind_group, &[]);
-                if let Some((effects, offset)) = self.effects.binding_alpha(
-                    0,
-                    if self.alpha_mode == AlphaMode::Premultiplied {
-                        2
-                    } else {
-                        0
-                    },
-                ) {
+                if let Some((effects, offset)) = self.effects.binding_alpha(0, self.overlay_flags())
+                {
                     pass.set_bind_group(1, effects, &[offset]);
                 }
                 pass.set_scissor_rect(0, 0, self.config.width, self.config.height);

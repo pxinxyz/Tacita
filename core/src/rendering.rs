@@ -60,6 +60,82 @@ impl EffectBanks {
     }
 }
 
+#[derive(Default)]
+pub struct EffectPlan(Vec<(u32, u32)>);
+
+impl EffectPlan {
+    pub fn prepare(
+        &mut self,
+        draw: &crate::draw::DrawData,
+        extra: Option<u32>,
+        flags: impl Fn(TextureId, crate::effects::DrawEffects) -> u32,
+    ) {
+        self.0.clear();
+        if let Some(f) = extra {
+            self.0.push((0, f));
+        }
+        for cmd in draw.commands {
+            let effect = if cmd.effects == 0 {
+                Default::default()
+            } else if let Some(effect) = draw.effects.get(cmd.effects as usize - 1) {
+                *effect
+            } else {
+                continue;
+            };
+            let key = (cmd.effects, flags(cmd.texture, effect));
+            if self.0.last() != Some(&key) {
+                self.0.push(key);
+            }
+        }
+        self.0.sort_unstable();
+        self.0.dedup();
+    }
+
+    pub fn records<'a>(
+        &'a self,
+        draw: &'a crate::draw::DrawData<'_>,
+    ) -> impl ExactSizeIterator<Item = (u32, crate::effects::DrawEffects)> + 'a {
+        self.0.iter().map(|&(i, flags)| {
+            (
+                flags,
+                if i == 0 {
+                    Default::default()
+                } else {
+                    draw.effects[i as usize - 1]
+                },
+            )
+        })
+    }
+
+    pub fn index(&self, effect: u32, flags: u32) -> Option<usize> {
+        self.0.binary_search(&(effect, flags)).ok()
+    }
+}
+
+#[test]
+fn effect_plan_keeps_only_referenced_combinations() {
+    use crate::draw::{DrawCmd, DrawData};
+    let commands = [(1, 2), (1, 3), (1, 2), (0, 2), (4, 1)].map(|(effects, id)| DrawCmd {
+        effects,
+        texture: TextureId(id),
+        elem_count: 3,
+        clip_rect: [0.; 4],
+    });
+    let draw = DrawData {
+        vertices: &[],
+        indices: &[],
+        commands: &commands,
+        effects: &[Default::default(); 2],
+    };
+    let mut plan = EffectPlan::default();
+    plan.prepare(&draw, Some(2), |id, _| id.0 as u32);
+    assert_eq!(plan.records(&draw).len(), 3);
+    assert_eq!(plan.index(1, 3), Some(2));
+    assert_eq!(plan.index(2, 3), None);
+    plan.prepare(&draw, None, |_, _| 0);
+    assert_eq!(plan.records(&draw).len(), 2);
+}
+
 mod command_plan;
 pub use command_plan::{
     CommandPlan, DrawCalls, GeometryRange, PlanError, PlannedDraw, QuadInstance,
