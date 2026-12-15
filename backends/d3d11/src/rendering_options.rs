@@ -46,9 +46,7 @@ impl D3d11Backend {
     }
     #[cfg(feature = "shader-reload")]
     pub fn reload_shaders(&mut self, vertex: &str, pixel: &str) -> Result<(), BackendError> {
-        let variants =
-            tacita_shaders::compile_pair(vertex, pixel).map_err(BackendError::ShaderCompile)?;
-        self.pipeline.shaders.replace(&self.device, variants)
+        self.pipeline.shaders.reload(&self.device, vertex, pixel)
     }
     pub(super) fn upload_instances(&mut self) -> Result<(), BackendError> {
         let count = self.plan.instances().len();

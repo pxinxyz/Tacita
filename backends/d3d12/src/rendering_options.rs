@@ -66,7 +66,7 @@ impl RasterSet {
         &mut self,
         device: &Device,
         root: &ID3D12RootSignature,
-        shaders: &[tacita_shaders::Variant; 2],
+        shaders: &tacita_shaders::ShaderSet,
         instanced: bool,
         mode: usize,
     ) -> Result<&ID3D12PipelineState, BackendError> {
@@ -74,7 +74,7 @@ impl RasterSet {
         if let Some(state) = slot {
             return Ok(state);
         }
-        let shader = &shaders[usize::from(self.format.managed)];
+        let shader = &shaders.variants[usize::from(self.format.managed)];
         let vs = if instanced {
             &shader.quad
         } else {
@@ -186,8 +186,13 @@ impl Pipeline {
         vertex: &str,
         pixel: &str,
     ) -> Result<(), BackendError> {
-        let shaders =
-            tacita_shaders::compile_pair(vertex, pixel).map_err(BackendError::ShaderCompile)?;
+        let Some(shaders) = self
+            .shaders
+            .candidate(vertex, pixel)
+            .map_err(BackendError::ShaderCompile)?
+        else {
+            return Ok(());
+        };
         let mut sets = Vec::with_capacity(self.rasters.len());
         for old in &self.rasters {
             let mut next = RasterSet::new(old.format, old.samples, old.alpha);

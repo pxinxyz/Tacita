@@ -23,11 +23,18 @@ pub fn pixel(source: &str, managed: bool) -> Result<Vec<u8>, String> {
     compile(&source, c"main", c"ps_4_0")
 }
 
+#[cfg(test)]
+thread_local! {
+    pub static COMPILES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 fn compile(
     source: &str,
     entry: &std::ffi::CStr,
     target: &std::ffi::CStr,
 ) -> Result<Vec<u8>, String> {
+    #[cfg(test)]
+    COMPILES.set(COMPILES.get() + 1);
     let mut blob = None;
     let mut errors = None;
     let result = unsafe {

@@ -204,7 +204,7 @@ pub(crate) struct Pipeline {
     plan: CommandPlan,
     alpha_mode: AlphaMode,
     texture_alpha: Vec<(TextureId, AlphaMode)>,
-    shaders: [tacita_shaders::Variant; 2],
+    shaders: tacita_shaders::ShaderSet,
     rasters: Vec<RasterSet>,
     device: Device,
     queue: Queue,

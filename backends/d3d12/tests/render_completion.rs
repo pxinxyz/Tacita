@@ -595,8 +595,13 @@ fn shader_reload_preserves_fenced_pipeline_lifetimes_without_full_drain() {
         .unwrap();
     let idle = h.backend.full_idle_wait_count();
     let (vertex, pixel) = Backend::shader_sources();
+    let pending = h.backend.retirement_queue_len();
     h.backend.reload_shaders(vertex, pixel).unwrap();
+    assert_eq!(h.backend.retirement_queue_len(), pending);
+    h.backend
+        .reload_shaders(&format!("{vertex}\n"), pixel)
+        .unwrap();
     assert_eq!(h.backend.full_idle_wait_count(), idle);
-    assert!(h.backend.retirement_queue_len() > 0);
+    assert!(h.backend.retirement_queue_len() > pending);
     h.render(&draw);
 }

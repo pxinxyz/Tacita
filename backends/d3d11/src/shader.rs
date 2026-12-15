@@ -31,15 +31,15 @@ pub(super) struct Geometry {
 }
 
 pub(super) struct Cache {
-    variants: [tacita_shaders::Variant; 2],
+    program: tacita_shaders::ShaderSet,
     pixels: [Option<ID3D11PixelShader>; 2],
     geometry: [[Option<Geometry>; 2]; 2],
 }
 
 impl Cache {
-    pub fn new(variants: [tacita_shaders::Variant; 2]) -> Self {
+    pub fn new(program: tacita_shaders::ShaderSet) -> Self {
         Self {
-            variants,
+            program,
             pixels: Default::default(),
             geometry: Default::default(),
         }
@@ -56,8 +56,10 @@ impl Cache {
             return Ok(shader);
         }
         let mut shader = None;
-        unsafe { device.CreatePixelShader(&self.variants[index].pixel, None, Some(&mut shader)) }
-            .map_err(|e| BackendError::StateCreation("pixel shader", e))?;
+        unsafe {
+            device.CreatePixelShader(&self.program.variants[index].pixel, None, Some(&mut shader))
+        }
+        .map_err(|e| BackendError::StateCreation("pixel shader", e))?;
         Ok(slot.insert(compositor::required(shader)?))
     }
 
@@ -72,7 +74,7 @@ impl Cache {
         if let Some(program) = slot {
             return Ok(program);
         }
-        let variant = &self.variants[index];
+        let variant = &self.program.variants[index];
         let bytes = if instanced {
             &variant.quad
         } else {
@@ -94,12 +96,20 @@ impl Cache {
     }
 
     #[cfg(feature = "shader-reload")]
-    pub fn replace(
+    pub fn reload(
         &mut self,
         device: &Device,
-        variants: [tacita_shaders::Variant; 2],
+        vertex: &str,
+        pixel: &str,
     ) -> Result<(), BackendError> {
-        let mut next = Self::new(variants);
+        let Some(program) = self
+            .program
+            .candidate(vertex, pixel)
+            .map_err(BackendError::ShaderCompile)?
+        else {
+            return Ok(());
+        };
+        let mut next = Self::new(program);
         for (index, mode) in [ColorMode::Legacy, ColorMode::Srgb].into_iter().enumerate() {
             if self.pixels[index].is_some() {
                 next.pixel(device, mode)?;
