@@ -1,5 +1,103 @@
 #![cfg(windows)]
 use tacita_d3d12::{D3d12Backend as Backend, OffscreenTarget, Queue, RenderTexture};
+use windows::Win32::Graphics::Dxgi::Common::*;
+
+#[test]
+fn render_target_formats_follow_the_view_across_switches() {
+    let (mut backend, device, queue) = Backend::create_device().unwrap();
+    let (mut vertices, indices, commands) = full_quad(TextureId::WHITE);
+    for vertex in &mut vertices {
+        vertex.col = [255, 102, 0, 255];
+    }
+    let draw = DrawData {
+        vertices: &vertices,
+        indices: &indices,
+        commands: &commands,
+        effects: &[],
+    };
+    let formats = [
+        DXGI_FORMAT_R8G8B8A8_UNORM,
+        DXGI_FORMAT_B8G8R8A8_UNORM,
+        DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+        DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+        DXGI_FORMAT_R10G10B10A2_UNORM,
+        DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_R8G8B8A8_UNORM,
+    ];
+    for optimized in [false, true] {
+        backend.set_draw_optimization(DrawOptimization {
+            instance_quads: optimized,
+            ..Default::default()
+        });
+        backend.set_alpha_mode(if optimized {
+            AlphaMode::Premultiplied
+        } else {
+            AlphaMode::Straight
+        });
+        for format in formats {
+            let target = OffscreenTarget::new_with_format(&device, 13, 9, format).unwrap();
+            let size = [13., 9.];
+            target.clear(&queue, backend.sync_mut(), [0.; 4]).unwrap();
+            if optimized {
+                backend
+                    .render_with_format(&draw, target.resource(), target.rtv(), format, size)
+                    .unwrap();
+            } else {
+                backend
+                    .render(&draw, target.resource(), target.rtv(), size)
+                    .unwrap();
+            }
+            let data = target.readback(&queue, backend.sync_mut()).unwrap();
+            let stride = if format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+                8
+            } else {
+                4
+            };
+            assert_eq!(data.len(), 13 * 9 * stride);
+            let pixel = &data[data.len() - stride..];
+            match format {
+                DXGI_FORMAT_R16G16B16A16_FLOAT => assert_eq!(pixel, [0, 60, 102, 54, 0, 0, 0, 60]),
+                DXGI_FORMAT_R10G10B10A2_UNORM => {
+                    let packed = u32::from_le_bytes(pixel.try_into().unwrap());
+                    assert_eq!(packed, 1023 | (409 << 10) | (3 << 30));
+                }
+                _ => {
+                    let (red, blue) = if matches!(
+                        format,
+                        DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+                    ) {
+                        (2, 0)
+                    } else {
+                        (0, 2)
+                    };
+                    assert_eq!((pixel[red], pixel[blue], pixel[3]), (255, 0, 255));
+                    assert!(pixel[1].abs_diff(102) <= 1, "{format:?} {pixel:?}");
+                }
+            }
+        }
+    }
+    let target = OffscreenTarget::new(&device, 13, 9).unwrap();
+    for invalid in [
+        DXGI_FORMAT_UNKNOWN,
+        DXGI_FORMAT_B8G8R8A8_UNORM,
+        DXGI_FORMAT_D32_FLOAT,
+    ] {
+        assert!(backend
+            .render_with_format(&draw, target.resource(), target.rtv(), invalid, [13., 9.])
+            .is_err());
+    }
+    let hdr =
+        OffscreenTarget::new_with_format(&device, 13, 9, DXGI_FORMAT_R16G16B16A16_FLOAT).unwrap();
+    backend.set_color_mode(ColorMode::Srgb);
+    backend
+        .render(&draw, hdr.resource(), hdr.rtv(), [13., 9.])
+        .unwrap();
+    let linear = hdr.readback(&queue, backend.sync_mut()).unwrap();
+    let green = u16::from_le_bytes([linear[2], linear[3]]);
+    assert!((0x303f..=0x3042).contains(&green), "{green:#06x}");
+    assert!(OffscreenTarget::new_with_format(&device, 13, 9, DXGI_FORMAT_D32_FLOAT).is_err());
+}
+
 struct Harness {
     backend: Backend,
     queue: Queue,
@@ -377,6 +475,13 @@ fn multisample_resolve_preserves_stencil_and_creates_fractional_geometry_edges()
 #[test]
 fn shader_reload_preserves_fenced_pipeline_lifetimes_without_full_drain() {
     let mut h = Harness::new();
+    h.target = OffscreenTarget::new_with_format(
+        h.backend.device(),
+        64,
+        64,
+        DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+    )
+    .unwrap();
     let (vertices, indices, commands) = full_quad(TextureId::WHITE);
     let draw = DrawData {
         vertices: &vertices,

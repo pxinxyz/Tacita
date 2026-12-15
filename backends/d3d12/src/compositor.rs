@@ -270,12 +270,9 @@ impl RenderTexture {
                 "invalid render target dimensions".into(),
             ));
         }
-        backend.pipeline.ensure_raster(samples)?;
-        let format = if mode == crate::ColorMode::Srgb {
-            DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
-        } else {
-            DXGI_FORMAT_R8G8B8A8_UNORM
-        };
+        let target_format = crate::TargetFormat::rgba8(mode);
+        backend.pipeline.ensure_raster(samples, target_format)?;
+        let format = target_format.view;
         let target = Target::new(&backend.device, size, format, false)?;
         let multisampled = if samples > 1 {
             Some(Target::new_samples(
@@ -352,10 +349,9 @@ impl RenderTexture {
                     .multisampled
                     .as_ref()
                     .map(|_| (&self.target.resource, self.target.format)),
-                color_mode: if self.target.format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB {
-                    crate::ColorMode::Srgb
-                } else {
-                    crate::ColorMode::Legacy
+                target_format: crate::TargetFormat {
+                    view: self.target.format,
+                    managed: self.target.format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
                 },
             },
         )?;

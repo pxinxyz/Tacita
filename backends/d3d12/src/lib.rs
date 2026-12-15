@@ -19,6 +19,13 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC, D3D12_COMMAND_QUEUE_FLAG_NONE,
     D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_FENCE_FLAG_NONE, D3D12_RESOURCE_STATES,
 };
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM,
+    DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_R10G10B10A2_TYPELESS,
+    DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+    DXGI_FORMAT_R16G16B16A16_TYPELESS, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
 
 pub use offscreen::OffscreenTarget;
@@ -112,6 +119,133 @@ impl std::error::Error for BackendError {
 }
 
 pub const FRAMES_IN_FLIGHT: usize = 2;
+
+#[test]
+fn target_view_inference_keeps_the_resource_family() {
+    for (resource, linear, srgb) in [
+        (
+            DXGI_FORMAT_R8G8B8A8_TYPELESS,
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+            DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+        ),
+        (
+            DXGI_FORMAT_B8G8R8A8_TYPELESS,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+        ),
+    ] {
+        for (mode, view) in [(ColorMode::Legacy, linear), (ColorMode::Srgb, srgb)] {
+            assert_eq!(TargetFormat::infer(resource, mode), view);
+            assert_eq!(TargetFormat::infer(linear, mode), view);
+            assert_eq!(TargetFormat::infer(srgb, mode), srgb);
+            assert!(TargetFormat::resolve(resource, srgb, mode).unwrap().managed);
+            assert!(
+                !TargetFormat::resolve(resource, linear, mode)
+                    .unwrap()
+                    .managed
+            );
+            assert!(TargetFormat::resolve(resource, resource, mode).is_err());
+        }
+    }
+    for (resource, view) in [
+        (
+            DXGI_FORMAT_R10G10B10A2_TYPELESS,
+            DXGI_FORMAT_R10G10B10A2_UNORM,
+        ),
+        (
+            DXGI_FORMAT_R16G16B16A16_TYPELESS,
+            DXGI_FORMAT_R16G16B16A16_FLOAT,
+        ),
+    ] {
+        assert_eq!(TargetFormat::infer(resource, ColorMode::Legacy), view);
+        assert!(TargetFormat::resolve(resource, view, ColorMode::Legacy).is_ok());
+        assert!(
+            TargetFormat::resolve(resource, DXGI_FORMAT_R8G8B8A8_UNORM, ColorMode::Legacy).is_err()
+        );
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TargetFormat {
+    view: DXGI_FORMAT,
+    managed: bool,
+}
+
+impl TargetFormat {
+    fn rgba8(mode: ColorMode) -> Self {
+        match mode {
+            ColorMode::Legacy => Self {
+                view: DXGI_FORMAT_R8G8B8A8_UNORM,
+                managed: false,
+            },
+            ColorMode::Srgb => Self {
+                view: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+                managed: true,
+            },
+        }
+    }
+
+    fn infer(resource: DXGI_FORMAT, mode: ColorMode) -> DXGI_FORMAT {
+        match resource {
+            DXGI_FORMAT_R8G8B8A8_TYPELESS | DXGI_FORMAT_R8G8B8A8_UNORM => Self::rgba8(mode).view,
+            DXGI_FORMAT_B8G8R8A8_TYPELESS | DXGI_FORMAT_B8G8R8A8_UNORM => match mode {
+                ColorMode::Legacy => DXGI_FORMAT_B8G8R8A8_UNORM,
+                ColorMode::Srgb => DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+            },
+            DXGI_FORMAT_R10G10B10A2_TYPELESS => DXGI_FORMAT_R10G10B10A2_UNORM,
+            DXGI_FORMAT_R16G16B16A16_TYPELESS => DXGI_FORMAT_R16G16B16A16_FLOAT,
+            _ => resource,
+        }
+    }
+
+    fn resolve(
+        resource: DXGI_FORMAT,
+        view: DXGI_FORMAT,
+        mode: ColorMode,
+    ) -> Result<Self, BackendError> {
+        let (valid, managed) = match view {
+            DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => (
+                matches!(
+                    resource,
+                    DXGI_FORMAT_R8G8B8A8_TYPELESS
+                        | DXGI_FORMAT_R8G8B8A8_UNORM
+                        | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+                ),
+                view == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+            ),
+            DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => (
+                matches!(
+                    resource,
+                    DXGI_FORMAT_B8G8R8A8_TYPELESS
+                        | DXGI_FORMAT_B8G8R8A8_UNORM
+                        | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+                ),
+                view == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+            ),
+            DXGI_FORMAT_R10G10B10A2_UNORM => (
+                matches!(
+                    resource,
+                    DXGI_FORMAT_R10G10B10A2_TYPELESS | DXGI_FORMAT_R10G10B10A2_UNORM
+                ),
+                mode == ColorMode::Srgb,
+            ),
+            DXGI_FORMAT_R16G16B16A16_FLOAT => (
+                matches!(
+                    resource,
+                    DXGI_FORMAT_R16G16B16A16_TYPELESS | DXGI_FORMAT_R16G16B16A16_FLOAT
+                ),
+                mode == ColorMode::Srgb,
+            ),
+            _ => (false, false),
+        };
+        if !valid {
+            return Err(BackendError::InvalidTextureData(format!(
+                "unsupported render target resource {resource:?} with view {view:?}"
+            )));
+        }
+        Ok(Self { view, managed })
+    }
+}
 
 pub struct FrameSync {
     fence: ID3D12Fence,
@@ -315,7 +449,8 @@ impl D3d12Backend {
         self.pipeline.set_texture_alpha_mode(id, mode)
     }
     pub fn set_sample_count(&mut self, samples: u32) -> Result<(), BackendError> {
-        self.pipeline.ensure_raster(samples)?;
+        self.pipeline
+            .ensure_raster(samples, TargetFormat::rgba8(self.color_mode))?;
         self.sample_count = samples;
         Ok(())
     }
@@ -371,14 +506,50 @@ impl D3d12Backend {
         rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
         viewport_size: [f32; 2],
     ) -> Result<(), BackendError> {
-        let _ = target;
+        let resource = unsafe { target.GetDesc() }.Format;
+        self.render_to_view(
+            draw_data,
+            rtv,
+            viewport_size,
+            TargetFormat::resolve(
+                resource,
+                TargetFormat::infer(resource, self.color_mode),
+                self.color_mode,
+            )?,
+        )
+    }
+
+    pub fn render_with_format(
+        &mut self,
+        draw_data: &DrawData,
+        target: &ID3D12Resource,
+        rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
+        view_format: DXGI_FORMAT,
+        viewport_size: [f32; 2],
+    ) -> Result<(), BackendError> {
+        let resource = unsafe { target.GetDesc() }.Format;
+        self.render_to_view(
+            draw_data,
+            rtv,
+            viewport_size,
+            TargetFormat::resolve(resource, view_format, self.color_mode)?,
+        )
+    }
+
+    fn render_to_view(
+        &mut self,
+        draw_data: &DrawData,
+        rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
+        viewport_size: [f32; 2],
+        target_format: TargetFormat,
+    ) -> Result<(), BackendError> {
         self.pipeline.render(
             &mut self.sync,
             draw_data,
             rtv,
             viewport_size,
             pipeline::RenderOptions {
-                color_mode: self.color_mode,
+                target_format,
                 scale_factor: self.scale_factor,
                 sample_count: self.sample_count,
                 ..Default::default()

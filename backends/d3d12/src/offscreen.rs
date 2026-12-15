@@ -12,7 +12,8 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_TEXTURE_LAYOUT_UNKNOWN,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN,
+    DXGI_SAMPLE_DESC,
 };
 
 use crate::{expect_resource, record_transition_barrier, BackendError, Device, FrameSync, Queue};
@@ -31,6 +32,16 @@ pub struct OffscreenTarget {
 
 impl OffscreenTarget {
     pub fn new(device: &Device, width: u32, height: u32) -> Result<Self, BackendError> {
+        Self::new_with_format(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)
+    }
+
+    pub fn new_with_format(
+        device: &Device,
+        width: u32,
+        height: u32,
+        format: DXGI_FORMAT,
+    ) -> Result<Self, BackendError> {
+        crate::TargetFormat::resolve(format, format, crate::ColorMode::Legacy)?;
         let texture_desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Alignment: 0,
@@ -38,7 +49,7 @@ impl OffscreenTarget {
             Height: height,
             DepthOrArraySize: 1,
             MipLevels: 1,
-            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            Format: format,
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
@@ -51,7 +62,7 @@ impl OffscreenTarget {
             ..Default::default()
         };
         let clear_value = D3D12_CLEAR_VALUE {
-            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            Format: format,
             Anonymous: D3D12_CLEAR_VALUE_0 {
                 Color: [0.0, 0.0, 0.0, 0.0],
             },
@@ -213,7 +224,13 @@ impl OffscreenTarget {
         })?;
         sync.signal_and_wait(queue)?;
 
-        let row_bytes = self.width as usize * 4;
+        let pixel_bytes =
+            if self.readback_footprint.Footprint.Format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+                8
+            } else {
+                4
+            };
+        let row_bytes = self.width as usize * pixel_bytes;
         let mut out = vec![0u8; row_bytes * self.height as usize];
         unsafe {
             let mut data = std::ptr::null_mut();

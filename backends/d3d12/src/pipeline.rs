@@ -38,14 +38,13 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 
 use crate::shader;
-use tacita::rendering::{
-    AlphaMode, CommandPlan, DrawCalls, DrawOptimization, GeometryRange,
-};
+use tacita::rendering::{AlphaMode, CommandPlan, DrawCalls, DrawOptimization, GeometryRange};
 #[path = "rendering_options.rs"]
 mod rendering_options;
 use crate::texture::{TextureSet, UploadContext};
+use crate::TargetFormat;
 use crate::{expect_resource, BackendError, Device, FrameSync, Queue, FRAMES_IN_FLIGHT};
-use rendering_options::{PsoConfig, RasterSet};
+use rendering_options::{PsoConfig, RasterSet, Shaders};
 
 const VERTEX_STRIDE: u32 = 20;
 
@@ -189,7 +188,7 @@ impl FrameSlot {
 pub(crate) struct RenderOptions<'a> {
     pub sampled: Option<&'a ID3D12Resource>,
     pub clear: Option<[f32; 4]>,
-    pub color_mode: crate::ColorMode,
+    pub target_format: TargetFormat,
     pub scale_factor: f32,
     pub sample_count: u32,
     pub resolve: Option<(
@@ -203,14 +202,11 @@ pub(crate) struct Pipeline {
     plan: CommandPlan,
     alpha_mode: AlphaMode,
     texture_alpha: Vec<(TextureId, AlphaMode)>,
-    sources: (String, String),
+    shaders: [Shaders; 2],
     rasters: Vec<RasterSet>,
     device: Device,
     queue: Queue,
     root_signature: ID3D12RootSignature,
-    pso: ID3D12PipelineState,
-    variants: [ID3D12PipelineState; 5],
-    managed: [ID3D12PipelineState; 6],
     textures: TextureSet,
     slots: Vec<FrameSlot>,
     current_slot: usize,
@@ -226,7 +222,7 @@ impl Default for RenderOptions<'_> {
         Self {
             sampled: None,
             clear: None,
-            color_mode: crate::ColorMode::Legacy,
+            target_format: TargetFormat::rgba8(crate::ColorMode::Legacy),
             scale_factor: 1.,
             sample_count: 1,
             resolve: None,
@@ -241,145 +237,20 @@ impl Pipeline {
         sync: &mut FrameSync,
     ) -> Result<Self, BackendError> {
         let root_signature = create_root_signature(device)?;
-        let vs_blob = shader::compile(
-            shader::VERTEX_SHADER_SOURCE,
-            shader::VS_ENTRY,
-            shader::VS_TARGET,
-        )?;
-        let ps_blob = shader::compile(
-            shader::PIXEL_SHADER_SOURCE,
-            shader::PS_ENTRY,
-            shader::PS_TARGET,
-        )?;
-        let managed_vs = shader::compile(
-            &format!(
-                "#define GUI_MANAGED_SRGB 1\n{}",
-                shader::VERTEX_SHADER_SOURCE
-            ),
-            shader::VS_ENTRY,
-            shader::VS_TARGET,
-        )?;
-        let managed_ps = shader::compile(
-            &format!(
-                "#define GUI_MANAGED_SRGB 1\n{}",
-                shader::PIXEL_SHADER_SOURCE
-            ),
-            shader::PS_ENTRY,
-            shader::PS_TARGET,
-        )?;
-        let managed = [
-            create_pso(
+        let shaders =
+            Shaders::compile_pair(shader::VERTEX_SHADER_SOURCE, shader::PIXEL_SHADER_SOURCE)?;
+        let mut rasters = Vec::new();
+        for mode in [crate::ColorMode::Legacy, crate::ColorMode::Srgb] {
+            let format = TargetFormat::rgba8(mode);
+            rasters.push(RasterSet::new(
                 device,
                 &root_signature,
-                0,
-                &managed_vs,
-                &managed_ps,
-                true,
-                PsoConfig::default(),
-            )?,
-            create_pso(
-                device,
-                &root_signature,
+                &shaders,
+                format,
                 1,
-                &managed_vs,
-                &managed_ps,
-                true,
-                PsoConfig::default(),
-            )?,
-            create_pso(
-                device,
-                &root_signature,
-                2,
-                &managed_vs,
-                &managed_ps,
-                true,
-                PsoConfig::default(),
-            )?,
-            create_pso(
-                device,
-                &root_signature,
-                3,
-                &managed_vs,
-                &managed_ps,
-                true,
-                PsoConfig::default(),
-            )?,
-            create_pso(
-                device,
-                &root_signature,
-                4,
-                &managed_vs,
-                &managed_ps,
-                true,
-                PsoConfig::default(),
-            )?,
-            create_pso(
-                device,
-                &root_signature,
-                5,
-                &managed_vs,
-                &managed_ps,
-                true,
-                PsoConfig::default(),
-            )?,
-        ];
-        let pso = create_pso(
-            device,
-            &root_signature,
-            0,
-            &vs_blob,
-            &ps_blob,
-            false,
-            PsoConfig::default(),
-        )?;
-        let variants = [
-            create_pso(
-                device,
-                &root_signature,
-                1,
-                &vs_blob,
-                &ps_blob,
-                false,
-                PsoConfig::default(),
-            )?,
-            create_pso(
-                device,
-                &root_signature,
-                2,
-                &vs_blob,
-                &ps_blob,
-                false,
-                PsoConfig::default(),
-            )?,
-            create_pso(
-                device,
-                &root_signature,
-                3,
-                &vs_blob,
-                &ps_blob,
-                false,
-                PsoConfig::default(),
-            )?,
-            create_pso(
-                device,
-                &root_signature,
-                4,
-                &vs_blob,
-                &ps_blob,
-                false,
-                PsoConfig::default(),
-            )?,
-            create_pso(
-                device,
-                &root_signature,
-                5,
-                &vs_blob,
-                &ps_blob,
-                false,
-                PsoConfig::default(),
-            )?,
-        ];
-
+                AlphaMode::Straight,
+            )?);
+        }
         let mut retired = std::collections::VecDeque::new();
         let textures = {
             let mut ctx = UploadContext {
@@ -403,15 +274,9 @@ impl Pipeline {
             plan: CommandPlan::default(),
             alpha_mode: AlphaMode::Straight,
             texture_alpha: Vec::new(),
-            sources: (
-                shader::VERTEX_SHADER_SOURCE.into(),
-                shader::PIXEL_SHADER_SOURCE.into(),
-            ),
-            rasters: Vec::new(),
+            shaders,
+            rasters,
             root_signature,
-            pso,
-            variants,
-            managed,
             textures,
             slots,
             current_slot: 0,
@@ -644,7 +509,7 @@ impl Pipeline {
         let RenderOptions {
             sampled: sampled_target,
             clear,
-            color_mode,
+            target_format,
             scale_factor,
             sample_count,
             resolve,
@@ -658,14 +523,7 @@ impl Pipeline {
             return Ok(());
         }
 
-        let raster = if self.optimization.enabled()
-            || sample_count != 1
-            || self.alpha_mode != AlphaMode::Straight
-        {
-            Some(self.ensure_raster(sample_count)?)
-        } else {
-            None
-        };
+        let raster = self.ensure_raster(sample_count, target_format)?;
         if self.optimization.enabled() {
             self.plan
                 .prepare(draw_data, self.optimization, scale_factor)
@@ -696,6 +554,7 @@ impl Pipeline {
         if let Some(value) = self.slots[slot_index].last_signaled {
             self.wait_tracked(sync, value)?;
         }
+        let states = &self.rasters[raster];
         let slot = &mut self.slots[slot_index];
         let stencil_active = draw_data.effects.iter().any(|e| e.stencil != [0; 2]);
         if stencil_active
@@ -846,12 +705,7 @@ impl Pipeline {
             if let Some(color) = clear {
                 slot.list.ClearRenderTargetView(rtv, &color, None);
             }
-            slot.list
-                .SetPipelineState(if color_mode == crate::ColorMode::Srgb {
-                    &self.managed[0]
-                } else {
-                    &self.pso
-                });
+            slot.list.SetPipelineState(states.pipeline(false, 0));
             slot.list.SetGraphicsRootSignature(&self.root_signature);
             slot.list
                 .SetDescriptorHeaps(&[Some(self.textures.heap().clone())]);
@@ -937,15 +791,7 @@ impl Pipeline {
                 let instanced = matches!(geometry, GeometryRange::Quads { .. });
                 let key = [mode as u32, effect.stencil[0], u32::from(instanced)];
                 if bound_mode != Some(key) {
-                    slot.list.SetPipelineState(if let Some(index) = raster {
-                        self.rasters[index].pipeline(color_mode, instanced, mode)
-                    } else if color_mode == crate::ColorMode::Srgb {
-                        &self.managed[mode]
-                    } else if mode == 0 {
-                        &self.pso
-                    } else {
-                        &self.variants[mode - 1]
-                    });
+                    slot.list.SetPipelineState(states.pipeline(instanced, mode));
                     slot.list.OMSetStencilRef(effect.stencil[0]);
                     bound_mode = Some(key);
                 }
@@ -1166,7 +1012,6 @@ fn create_pso(
     mode: usize,
     vs_blob: &windows::Win32::Graphics::Direct3D::ID3DBlob,
     ps_blob: &windows::Win32::Graphics::Direct3D::ID3DBlob,
-    managed: bool,
     configuration: PsoConfig,
 ) -> Result<ID3D12PipelineState, BackendError> {
     let bytecode = |blob: &windows::Win32::Graphics::Direct3D::ID3DBlob| D3D12_SHADER_BYTECODE {
@@ -1226,11 +1071,7 @@ fn create_pso(
     };
 
     let mut rtv_formats = [DXGI_FORMAT_UNKNOWN; 8];
-    rtv_formats[0] = if managed {
-        windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
-    } else {
-        DXGI_FORMAT_R8G8B8A8_UNORM
-    };
+    rtv_formats[0] = configuration.view;
 
     let quad_elements: [D3D12_INPUT_ELEMENT_DESC; 12] = core::array::from_fn(|i| {
         let mut item = INPUT_LAYOUT[i % 3];
