@@ -2,6 +2,7 @@
 
 use std::{
     error::Error,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     time::{Duration, Instant},
 };
 use tacita::{
@@ -14,7 +15,10 @@ use tacita_win32::Win32InputAdapter;
 use windows::{
     core::{w, Interface, HSTRING, PCWSTR},
     Win32::{
-        Foundation::{ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{
+            ERROR_CLASS_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, RECT,
+            WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
+        },
         Graphics::{
             Direct3D11::{ID3D11RenderTargetView, ID3D11Texture2D},
             Dxgi::{Common::*, *},
@@ -63,12 +67,13 @@ struct Graphics {
     backend: D3d11Backend,
     target: Option<ID3D11RenderTargetView>,
     chain: IDXGISwapChain,
+    frame_event: Option<OwnedHandle>,
     size: [u32; 2],
     atlas: Option<u64>,
 }
 
 impl Graphics {
-    fn new(hwnd: HWND) -> HostResult<Self> {
+    fn new(hwnd: HWND, low_latency: bool) -> HostResult<Self> {
         let (backend, device, _) = D3d11Backend::create_device()?;
         let dxgi: IDXGIDevice = device.cast()?;
         let factory: IDXGIFactory = unsafe { dxgi.GetAdapter()?.GetParent()? };
@@ -82,21 +87,40 @@ impl Graphics {
                 Quality: 0,
             },
             BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 2,
+            BufferCount: if low_latency { 3 } else { 2 },
+            Flags: if low_latency {
+                DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32
+            } else {
+                0
+            },
             OutputWindow: hwnd,
             Windowed: true.into(),
             SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-            ..Default::default()
         };
         let mut chain = None;
         unsafe {
             factory.CreateSwapChain(&device, &desc, &mut chain).ok()?;
             factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)?;
         }
+        let chain = chain.ok_or("swap chain unavailable")?;
+        let frame_event = if low_latency {
+            let swap: IDXGISwapChain2 = chain.cast()?;
+            let handle = unsafe {
+                swap.SetMaximumFrameLatency(1)?;
+                swap.GetFrameLatencyWaitableObject()
+            };
+            if handle.is_invalid() {
+                return Err("missing DXGI frame latency handle".into());
+            }
+            Some(unsafe { OwnedHandle::from_raw_handle(handle.0) })
+        } else {
+            None
+        };
         Ok(Self {
             backend,
             target: None,
-            chain: chain.ok_or("swap chain unavailable")?,
+            chain,
+            frame_event,
             size: [0; 2],
             atlas: None,
         })
@@ -114,8 +138,25 @@ impl Graphics {
                 size[0],
                 size[1],
                 DXGI_FORMAT_UNKNOWN,
-                DXGI_SWAP_CHAIN_FLAG(0),
+                if self.frame_event.is_some() {
+                    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT
+                } else {
+                    DXGI_SWAP_CHAIN_FLAG(0)
+                },
             )?;
+            if self.frame_event.is_some() {
+                let desc = self.chain.GetDesc()?;
+                let latency = self
+                    .chain
+                    .cast::<IDXGISwapChain2>()?
+                    .GetMaximumFrameLatency()?;
+                if desc.BufferCount != 3
+                    || latency != 1
+                    || desc.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32 == 0
+                {
+                    return Err("unexpected low-latency swap chain configuration".into());
+                }
+            }
             let buffer: ID3D11Texture2D = self.chain.GetBuffer(0)?;
             self.backend
                 .device()
@@ -157,6 +198,7 @@ impl Drop for Graphics {
 
 pub struct Host {
     graphics: Option<Graphics>,
+    low_latency: bool,
     window: Window,
     input: Win32InputAdapter,
     pacing: FramePacer,
@@ -172,6 +214,14 @@ pub struct Host {
 
 impl Host {
     pub fn new(title: &str, size: [u32; 2], visible: bool) -> HostResult<Self> {
+        Self::create(title, size, visible, false)
+    }
+
+    pub fn new_low_latency(title: &str, size: [u32; 2], visible: bool) -> HostResult<Self> {
+        Self::create(title, size, visible, true)
+    }
+
+    fn create(title: &str, size: [u32; 2], visible: bool, low_latency: bool) -> HostResult<Self> {
         let window = unsafe {
             let instance = HINSTANCE::from(GetModuleHandleW(None)?);
             let name = w!("Tacita.Win32Host");
@@ -208,7 +258,7 @@ impl Host {
             }
             Window(result?)
         };
-        let graphics = Some(Graphics::new(window.0)?);
+        let graphics = Some(Graphics::new(window.0, low_latency)?);
         if visible {
             unsafe {
                 let _ = ShowWindow(window.0, SW_SHOW);
@@ -217,6 +267,7 @@ impl Host {
         let now = Instant::now();
         Ok(Self {
             graphics,
+            low_latency,
             window,
             input: Win32InputAdapter::new(),
             pacing: Default::default(),
@@ -231,6 +282,21 @@ impl Host {
         })
     }
 
+    pub fn wait_for_frame(&self) -> HostResult<bool> {
+        let graphics = self.graphics.as_ref().ok_or("device unavailable")?;
+        let Some(event) = &graphics.frame_event else {
+            return Ok(true);
+        };
+        let handle = HANDLE(event.as_raw_handle());
+        let result = unsafe {
+            MsgWaitForMultipleObjectsEx(Some(&[handle]), 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+        };
+        if result == WAIT_FAILED {
+            return Err(windows::core::Error::from_thread().into());
+        }
+        Ok(result == WAIT_OBJECT_0)
+    }
+
     pub fn hwnd(&self) -> HWND {
         self.window.0
     }
@@ -242,7 +308,7 @@ impl Host {
     }
     pub fn recreate_device(&mut self) -> HostResult<()> {
         self.graphics = None;
-        self.graphics = Some(Graphics::new(self.hwnd())?);
+        self.graphics = Some(Graphics::new(self.hwnd(), self.low_latency)?);
         self.generation += 1;
         self.invalidate();
         Ok(())
@@ -425,7 +491,9 @@ impl Host {
                 self.pacing.delay(self.epoch.elapsed(), self.dirty)
             };
             if delay == Some(Duration::ZERO) {
-                self.frame(ctx, &mut declare)?;
+                if self.wait_for_frame()? {
+                    self.frame(ctx, &mut declare)?;
+                }
                 continue;
             }
             let timeout = delay.map_or(u32::MAX, |d| {
